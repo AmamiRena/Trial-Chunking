@@ -8,6 +8,7 @@ dependencies = [
     "docling>=2.30",
     "docling-core>=2.30",
     "ebooklib>=0.18",
+    "filelock>=3.12",         # one writer per output folder
     "langchain-core>=0.3",
     "tiktoken>=0.7",
     "numpy",

@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
 from ..config import Config
+from ..publish import OutputBusy
 from ..requirements_check import check_requirements, describe
 from .library import Document, Library, LibraryError, convert_document, relate_document
 from .render import topic_html
@@ -86,7 +87,7 @@ def _ready_config(ws: Workspace, overrides: dict, suffix: str) -> Config:
 def _start(ws: Workspace, doc: Document, kind: str, cfg: Config) -> dict:
     work = convert_document if kind == "convert" else relate_document
     ws.library.submit(doc, kind, lambda on_stage: work(doc, cfg, on_stage))
-    return ws.library.describe(doc)
+    return ws.library.describe(ws.library.get(doc.name))  # read again: the job may have finished already
 
 
 # -- documents
@@ -134,12 +135,12 @@ def get_asset(file: str, doc: Document = Depends(_document)) -> FileResponse:
 
 @router.get("/documents/{name}/download")
 def download(doc: Document = Depends(_document)) -> FileResponse:
-    if doc.manifest is None:
+    if doc.export is None:
         raise LibraryError(409, "This document hasn't been converted yet")
     tmp = Path(tempfile.mkdtemp(prefix="doc2topics-zip-"))
+    archive = tmp / "topics.zip"
     try:
-        shutil.copytree(doc.dir, tmp / "files", ignore=shutil.ignore_patterns(".cache", ".DS_Store"))
-        archive = shutil.make_archive(str(tmp / "topics"), "zip", tmp / "files")
+        doc.export.write_zip(archive)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
@@ -241,6 +242,10 @@ def install_web(app: FastAPI) -> None:
     @app.exception_handler(LibraryError)
     def library_error(_: Request, e: LibraryError) -> JSONResponse:
         return JSONResponse({"detail": str(e)}, e.status)
+
+    @app.exception_handler(OutputBusy)
+    def output_busy(_: Request, e: OutputBusy) -> JSONResponse:
+        return JSONResponse({"detail": str(e)}, 409)
 
     @app.exception_handler(SettingsError)
     def settings_error(_: Request, e: SettingsError) -> JSONResponse:

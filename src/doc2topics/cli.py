@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from .config import Config, explain_errors
 from .ingest.ocr import OcrError
 from .ingest.pages import PageRangeError
+from .publish import PublishError
 from .render.markdown import slugify
 from .requirements_check import RequirementError
 from .stages import STAGES, StageStore
@@ -39,7 +40,7 @@ def _errors_as_message():
     except RequirementError as e:
         keys = "Set the key in this terminal, or choose" if any(m.kind == "key" for m in e.missing) else "Or choose"
         raise _fail(f"{e}. {keys} another provider, e.g. --embeddings none.") from None
-    except (OcrError, PageRangeError) as e:
+    except (OcrError, PageRangeError, PublishError) as e:
         raise _fail(str(e)) from None
 
 
@@ -135,8 +136,6 @@ def relate(
     from .pipeline import relate_again
     from .relate import GRAPH_FILE
 
-    if not (out_dir / "manifest.json").exists():
-        raise typer.BadParameter(f"{out_dir} has no manifest.json; run `doc2topics convert` first")
     cfg = _load_config(config, embeddings={"provider": embeddings}, relate={"term_model": term_model})
     with _errors_as_message():
         graph = relate_again(out_dir, cfg)

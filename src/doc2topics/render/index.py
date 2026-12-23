@@ -11,20 +11,15 @@ from ..ir import Topic
 from .markdown import render_topic, slugify
 
 
-def write_output(topics: list[Topic], out_dir: Path, meta: dict) -> dict:
-    """Render every topic into out_dir (stale topic files are removed) and return the manifest."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for old in out_dir.glob("[0-9]*-*.md"):
-        old.unlink()
-    (out_dir / "graph.json").unlink(missing_ok=True)  # it would point at the removed files
-
+def write_output(topics: list[Topic], folder: Path, meta: dict) -> dict:
+    """Render every topic into ``folder``, which is a new one (see publish.py), and return the manifest."""
     width = max(2, len(str(len(topics))))
     entries = []
     for n, topic in enumerate(topics, start=1):
         topic_id = str(n).zfill(width)
         fname = f"{topic_id}-{slugify(topic.title)}.md"
-        text = render_topic(topic, topic_id)
-        (out_dir / fname).write_text(text, encoding="utf-8")
+        data = render_topic(topic, topic_id).encode()
+        (folder / fname).write_bytes(data)
         entries.append(
             {
                 "id": topic_id,
@@ -34,7 +29,7 @@ def write_output(topics: list[Topic], out_dir: Path, meta: dict) -> dict:
                 "tokens": topic.tokens,
                 "file": fname,
                 "assets": [b.asset for b in topic.blocks if b.asset],
-                "sha1": hashlib.sha1(text.encode()).hexdigest(),
+                "sha1": hashlib.sha1(data).hexdigest(),
             }
         )
 
@@ -44,12 +39,16 @@ def write_output(topics: list[Topic], out_dir: Path, meta: dict) -> dict:
         "total_tokens": sum(e["tokens"] for e in entries),
         "topics": entries,
     }
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-    (out_dir / "00_index.md").write_text(_index_md(manifest), encoding="utf-8")
+    write_manifest(manifest, folder)
     return manifest
 
 
-def _index_md(manifest: dict) -> str:
+def write_manifest(manifest: dict, folder: Path) -> None:
+    (folder / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    (folder / "00_index.md").write_bytes(index_md(manifest).encode())
+
+
+def index_md(manifest: dict) -> str:
     rows = ["| # | Topic | Section | Pages | Tokens |", "|---|---|---|---|---|"]
     for e in manifest["topics"]:
         pages = "" if not e["pages"] else "-".join(str(p) for p in sorted(set(e["pages"])))

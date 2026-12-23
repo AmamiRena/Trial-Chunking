@@ -19,6 +19,7 @@ from doc2topics.ingest import docling_io, ocr
 from doc2topics.ingest.assets import AssetWriter
 from doc2topics.ir import Block
 from doc2topics.pipeline import convert
+from doc2topics.publish import OutputConflict
 from doc2topics.stages import Outcome, StageStore, load_blocks, save_blocks
 
 
@@ -72,7 +73,9 @@ def book(tmp_path, monkeypatch, available):
 
         def files(self, out=None):
             out = out or self.out
-            return {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file() and ".cache" not in p.parts and p.name != "manifest.json"}
+            """What is published: no stored stages or versions, and no manifest, which has a time in it."""
+            found = (p.relative_to(out) for p in out.rglob("*") if p.is_file())
+            return {p.as_posix(): (out / p).read_bytes() for p in found if not p.parts[0].startswith(".") and p.name != "manifest.json"}
 
     b = Book()
     monkeypatch.setattr(ocr, "_engine", lambda name: b.engine)
@@ -133,10 +136,16 @@ def test_a_damaged_result_is_not_reused(book):
 def test_editing_published_files_does_not_touch_the_stored_ones(book):
     book.convert()
     first = book.files()
-    for p in [*book.out.glob("*.md"), *(book.out / "assets").iterdir()]:
+    edited = [*book.out.glob("*.md"), *(book.out / "assets").iterdir()]
+    for p in edited:
         p.write_bytes(b"edited")
+    with pytest.raises(OutputConflict):
+        book.convert()
+    assert all(p.read_bytes() == b"edited" for p in edited)
+    for p in edited:
+        p.unlink()  # or moved somewhere else
     book.convert()
-    assert book.files() == first
+    assert book.files() == first and set(book.status().values()) == {"reused", "skipped", "done"} and book.status()["captions"] == "reused"
 
 
 # -- failures and logs

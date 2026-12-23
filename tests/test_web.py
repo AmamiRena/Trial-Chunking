@@ -1,9 +1,13 @@
+import hashlib
+import io
 import json
 import logging
 import os
+import shutil
 import stat
 import threading
 import time
+import zipfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
@@ -16,6 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from doc2topics import requirements_check  # noqa: E402
 from doc2topics.config import Config  # noqa: E402
+from doc2topics.publish import output_lock  # noqa: E402
 from doc2topics.stages import Outcome, StageStore  # noqa: E402
 from doc2topics.web import library as library_module  # noqa: E402
 from doc2topics.web.render import topic_html  # noqa: E402
@@ -169,11 +174,79 @@ def test_convert_read_map_download_delete(client, ws):
     assert doc["name"] == "my-book" and doc["has_source"] and doc["graph"]["nodes"]
     topic = client.get(f"/api/documents/my-book/topics/{doc['topic_list'][0]['file']}").json()
     assert "<h1>Part 1</h1>" in topic["html"] and topic["markdown"].startswith("---")
-    assert client.get("/api/documents/my-book/download").content[:2] == b"PK"
+    (ws.library.dir / "my-book" / "01-my-notes.md").write_text("mine")
+    with zipfile.ZipFile(io.BytesIO(client.get("/api/documents/my-book/download").content)) as z:
+        assert set(z.namelist()) == {"00_index.md", "graph.json", "manifest.json", *(t["file"] for t in doc["topic_list"])}
     assert client.post("/api/documents/my-book/relate").status_code == 202
     assert wait(client, "my-book")["job"]["status"] == "done"
     assert client.delete("/api/documents/my-book").status_code == 204
     assert not (ws.library.dir / "my-book").exists()
+
+
+def test_download_during_a_new_run_is_one_version(client, ws, monkeypatch):
+    first = add(client)
+    write_zip = library_module.Export.write_zip
+
+    def slow(export, target):
+        with monkeypatch.context() as m:
+            m.setattr(library_module.Export, "write_zip", write_zip)
+            client.post("/api/documents/my-book/convert", data={"options": '{"chunking.max_tokens": 5000, "chunking.min_tokens": 4000}'})
+            assert wait(client, "my-book")["topics"] < first["topics"]
+        write_zip(export, target)
+
+    monkeypatch.setattr(library_module.Export, "write_zip", slow)
+    with zipfile.ZipFile(io.BytesIO(client.get("/api/documents/my-book/download").content)) as z:
+        manifest = json.loads(z.read("manifest.json"))
+        assert [t["file"] for t in manifest["topics"]] == [t["file"] for t in first["topic_list"]]
+        assert {n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if n != "manifest.json"} == {f["path"]: f["sha256"] for f in manifest["files"]}
+
+
+def test_edited_topics_are_kept_when_a_run_would_replace_them(client, ws):
+    doc = add(client)
+    file = ws.library.dir / "my-book" / doc["topic_list"][1]["file"]
+    file.write_text(file.read_text() + "\nMy own words.\n")
+    edited = file.read_text()
+    client.post("/api/documents/my-book/convert")
+    job = wait(client, "my-book")["job"]
+    assert job["status"] == "failed" and file.name in job["error"] and file.read_text() == edited
+    client.post("/api/documents/my-book/relate")
+    assert wait(client, "my-book")["job"]["status"] == "done"
+    assert "My own words." in client.get(f"/api/documents/my-book/topics/{file.name}").json()["markdown"]
+
+
+def test_folder_from_before_there_were_revisions(client, ws):
+    doc = add(client)
+    out = ws.library.dir / "my-book"
+    manifest = json.loads((out / "manifest.json").read_text())
+    for name in ("schema_version", "export_id", "files"):
+        del manifest[name]
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    (out / "current.json").unlink()
+    shutil.rmtree(out / ".revisions")
+    old = client.get("/api/documents/my-book").json()
+    assert (old["topic_list"], old["graph"], old["has_map"]) == (doc["topic_list"], doc["graph"], True)
+    assert client.get(f"/api/documents/my-book/topics/{doc['topic_list'][0]['file']}").status_code == 200
+    (out / "notes.txt").write_text("mine")
+    with zipfile.ZipFile(io.BytesIO(client.get("/api/documents/my-book/download").content)) as z:
+        assert set(z.namelist()) == {"00_index.md", "graph.json", "manifest.json", *(t["file"] for t in doc["topic_list"])}
+    client.post("/api/documents/my-book/convert")
+    assert wait(client, "my-book")["job"]["status"] == "done" and (out / "current.json").exists()
+
+
+def test_a_run_on_the_command_line_keeps_the_app_from_writing(client, ws):
+    doc = add(client)
+    out = ws.library.dir / "my-book"
+    key = stage(client, "read")["results"][0]["key"]
+    with output_lock(out):
+        for path in (f"stages/read/{key}", "stages", "caches/captions.json"):
+            r = client.delete(f"/api/documents/my-book/{path}")
+            assert r.status_code == 409 and "being written by another conversion" in r.json()["detail"]
+        assert client.delete("/api/documents/my-book").status_code == 409
+        client.post("/api/documents/my-book/convert")
+        job = wait(client, "my-book")["job"]
+        assert job["status"] == "failed" and "being written by another conversion" in job["error"]
+    assert client.get("/api/documents/my-book").json()["topic_list"] == doc["topic_list"] and stage(client, "read")["results"]
+    assert client.delete("/api/documents/my-book").status_code == 204 and not out.exists()
 
 
 def test_same_name_gets_its_own_folder(client):
@@ -407,19 +480,14 @@ def test_a_job_reported_as_done_comes_with_its_results(client, ws, monkeypatch, 
     """The job may finish while the answer is being put together; it must not say "done" with old data."""
     add(client)
     job = ws.library.jobs["my-book"] = library_module.Job("convert", status="running")
-    manifest = ws.library.dir / "my-book" / "manifest.json"
-    finished = manifest.read_text()
-    manifest.unlink()
-    original = library_module.Document._json
+    resolve = library_module.resolve_export
 
-    def finishes_after_first_read(self, path):
-        data = original(self, path)
-        if path.name == "manifest.json" and job.status == "running":
-            manifest.write_text(finished)
-            job.status = "done"
-        return data
+    def finishes_after_first_read(folder):
+        seen = None if job.status == "running" else resolve(folder)  # nothing was published yet
+        job.status = "done"
+        return seen
 
-    monkeypatch.setattr(library_module.Document, "_json", finishes_after_first_read)
+    monkeypatch.setattr(library_module, "resolve_export", finishes_after_first_read)
     body = client.get(url).json()
     doc = body["documents"][0] if "documents" in body else body
     assert doc["job"]["status"] == "running" or (doc["converted"] and doc.get("topic_list", True))

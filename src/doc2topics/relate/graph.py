@@ -93,10 +93,10 @@ def build_graph(
 
 
 def write_graph(
-    topics: list[Topic], out_dir: Path, manifest: dict, cfg: Config | None = None, embedder: Embeddings | None = None
+    topics: list[Topic], folder: Path, manifest: dict, cfg: Config, cache: Path, embedder: Embeddings | None = None
 ) -> dict:
-    """Build and save the map. Without `embedder`, the configured one is loaded if the cache lacks a text."""
-    cfg = cfg or Config()
+    """Build the map and save it in `folder`. `cache` keeps the answers of the models (the document's `.cache/`).
+    Without `embedder`, the configured one is loaded if the cache lacks a text."""
     vectors = None
     rel = cfg.relate
     if rel.similarity and cfg.embeddings.provider != "none" and len(topics) >= rel.similar_min_topics:
@@ -104,12 +104,12 @@ def write_graph(
         vectors = topic_vectors(
             topics,
             lambda texts: (embedder or make_embeddings(cfg.embeddings)).embed_documents(texts),
-            out_dir / ".cache" / f"vectors-{model}.npz",
+            cache / f"vectors-{model}.npz",
             rel.similar_piece_tokens,
         )
-    tags = tagged_terms(topics, out_dir / ".cache" / f"terms-{rel.term_model}.json") if rel.uses_term_model else None
+    tags = tagged_terms(topics, cache / f"terms-{rel.term_model}.json") if rel.uses_term_model else None
     graph = build_graph(topics, manifest, rel, vectors, tags)
-    (out_dir / GRAPH_FILE).write_text(json.dumps(graph, indent=2, ensure_ascii=False), encoding="utf-8")
+    (folder / GRAPH_FILE).write_text(json.dumps(graph, indent=2, ensure_ascii=False), encoding="utf-8")
     return graph
 
 
@@ -125,12 +125,11 @@ _DESCRIPTION = re.compile(r"^(!\[[^\]]*\]\([^)]*\))\n> .*$", re.M)  # VLM text, 
 _TABLE_CAPTION = re.compile(r"^(\|.*)\n(\*[^\n]+\*)$", re.M)
 
 
-def read_topics(out_dir: Path) -> tuple[list[Topic], dict]:
+def read_topics(folder: Path, manifest: dict) -> list[Topic]:
     """Load the topics of an already converted document back from its Markdown files."""
-    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
     topics = []
     for e in manifest["topics"]:
-        text = _FRONT_MATTER.sub("", (out_dir / e["file"]).read_text(encoding="utf-8"), count=1)
+        text = _FRONT_MATTER.sub("", (folder / e["file"]).read_text(encoding="utf-8"), count=1)
         text = _TABLE_CAPTION.sub(r"\1\n\n\2", _DESCRIPTION.sub(r"\1", text))
-        topics.append(Topic(title=e["title"], path=e["path"], blocks=blocks_from_markdown(text, out_dir, _ExistingAssets())))
-    return topics, manifest
+        topics.append(Topic(title=e["title"], path=e["path"], blocks=blocks_from_markdown(text, folder, _ExistingAssets())))
+    return topics

@@ -78,6 +78,14 @@ def _files(folder: Path) -> list[Path]:
     return sorted(p for p in folder.rglob("*") if p.is_file() and p.relative_to(folder).as_posix() not in _BOOKKEEPING)
 
 
+def sha256_of(file: Path) -> str:
+    h = hashlib.sha256()
+    with file.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def digest_of(files: list[Path], root: Path) -> str:
     h = hashlib.sha1()
     for p in files:

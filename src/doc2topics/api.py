@@ -25,6 +25,7 @@ from pydantic import ValidationError
 
 from .config import Config, explain_errors
 from .pipeline import convert
+from .publish import Export, resolve_export
 from .requirements_check import check_requirements, describe
 from .web.routes import install_web
 
@@ -63,19 +64,20 @@ async def _save_upload(file: UploadFile, suffix: str) -> tuple[str, Path]:
     return job_id, src
 
 
-def _with_markdown(job_id: str, manifest: dict) -> dict:
-    out = JOBS_DIR / job_id / "out"
-    topics = [{**t, "markdown": (out / t["file"]).read_text(encoding="utf-8")} for t in manifest["topics"]]
-    return {"job_id": job_id, **manifest, "topics": topics}
+def _with_markdown(job_id: str, export: Export) -> dict:
+    topics = [{**t, "markdown": (export.root / t["file"]).read_text(encoding="utf-8")} for t in export.manifest["topics"]]
+    return {"job_id": job_id, **export.manifest, "topics": topics}
 
 
-def _job_out(job_id: str) -> Path:
+def _job_export(job_id: str) -> Export:
     job = jobs.get(job_id)
     if job is None:
         raise HTTPException(404, "Unknown job")
     if job["status"] != "done":
         raise HTTPException(409, f"Job is {job['status']}")
-    return JOBS_DIR / job_id / "out"
+    if export := resolve_export(JOBS_DIR / job_id / "out"):
+        return export
+    raise HTTPException(410, "The files of this job were deleted")
 
 
 @app.get("/health")
@@ -90,7 +92,7 @@ async def convert_now(file: UploadFile = File(...), config: str | None = Form(No
     job_id, src = await _save_upload(file, suffix)
     manifest = await run_in_threadpool(convert, src, src.parent / "out", cfg)
     jobs[job_id] = {"status": "done", "manifest": manifest}
-    return _with_markdown(job_id, manifest)
+    return _with_markdown(job_id, _job_export(job_id))
 
 
 @app.post("/jobs", status_code=202)
@@ -119,27 +121,26 @@ def status(job_id: str) -> dict:
 
 @app.get("/jobs/{job_id}/download")
 def download(job_id: str) -> FileResponse:
-    out = _job_out(job_id)
-    archive = out.parent / "topics.zip"
+    export = _job_export(job_id)
+    archive = JOBS_DIR / job_id / "topics.zip"
     if not archive.exists():
-        staging = out.parent / "zip-staging"
-        shutil.copytree(out, staging, ignore=shutil.ignore_patterns(".cache"), dirs_exist_ok=True)
-        shutil.make_archive(str(archive.with_suffix("")), "zip", staging)
-        shutil.rmtree(staging)
+        partial = archive.with_name(f"{uuid.uuid4().hex}.tmp")  # another download must not get half of it
+        export.write_zip(partial)
+        partial.replace(archive)
     return FileResponse(archive, filename=f"{job_id}-topics.zip", media_type="application/zip")
 
 
 @app.get("/jobs/{job_id}/topics/{name}", response_class=PlainTextResponse)
 def topic(job_id: str, name: str) -> str:
-    path = _job_out(job_id) / Path(name).name  # basename only: no path traversal
-    if path.suffix != ".md" or not path.exists():
+    path = _job_export(job_id).path(name)
+    if path is None or path.suffix != ".md":
         raise HTTPException(404, "Unknown topic file")
     return path.read_text(encoding="utf-8")
 
 
 @app.get("/jobs/{job_id}/assets/{name}")
 def asset(job_id: str, name: str) -> FileResponse:
-    path = _job_out(job_id) / "assets" / Path(name).name
-    if not path.exists():
+    path = _job_export(job_id).path(f"assets/{name}")
+    if path is None:
         raise HTTPException(404, "Unknown asset")
     return FileResponse(path)

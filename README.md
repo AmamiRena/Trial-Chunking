@@ -10,8 +10,9 @@ out/fixed-income/
   02-present-value-formula.md
   ...
   assets/fig-0001.png
-  manifest.json      # id, title, breadcrumb, pages, tokens, file, assets, sha1 per topic
+  manifest.json      # id, title, breadcrumb, pages, tokens, file, assets, sha1 per topic; checksums of all files
   graph.json         # relationship map: how the topics depend on and refer to each other
+  current.json       # which stored version these files are (see "Output folder")
 ```
 
 Each topic file:
@@ -41,6 +42,8 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
   model is loaded and no key is needed. Turn on local or online models when you want them ([details](#models)).
 - **Checked first**: settings out of range, missing packages and missing keys are reported before anything is read or
   uploaded, on the command line, in the web app and in the API.
+- **Your files are safe**: a conversion replaces only files it wrote and nobody edited, and readers get the version
+  before or the new one, never a mixture, even if the program is killed ([details](#output-folder)).
 - **Independent stages**: every step stores its output and its log, and is only done again when its input or its
   settings changed ([details](#stages)).
 - **Bounded memory**: books are read a few pages at a time and pictures stay on disk
@@ -75,6 +78,7 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
    However deep the split, every topic keeps all the headings above it (part > chapter > section) in `path`.
 5. **Render** compact Markdown + `00_index.md` + `manifest.json`.
 6. **Relate**: link the topics to each other in `graph.json` (see below).
+7. **Publish** all of it in one step ([details](#output-folder)).
 
 Providers are pluggable through config (LangChain `Embeddings` / chat models): embeddings
 `none | local | openai | voyage | openrouter`, picture captions `none | local | anthropic | openai | openrouter`.
@@ -113,6 +117,38 @@ delete them, in the web app's **Stages** tab or by removing their folder; the to
 `--until` stops after a stage; the next run goes on from there. `stages` without `--log` lists what is stored.
 Answers of OCR engines and models are kept separately in `.cache/` (`ocr-*`, `docling-*`, `captions.json`,
 `formulas.json`, `vectors-*`), so doing a stage again doesn't ask, or pay, for them twice.
+
+### Output folder
+
+The files you see are a plain copy of the current version. Every version is also stored complete in
+`.revisions/<export id>/`; `current.json` says which one counts. The id is made from the content, so converting again
+without a change creates nothing new.
+
+- **Notes and other files of yours** are left alone, whatever they are called. If one is where a new file has to go,
+  nothing is replaced and the message names it.
+- **Edited topics** aren't overwritten: `convert` stops before it starts and lists them. Move them away, convert into
+  another folder with `-o`, or run `doc2topics relate <folder>`, which makes your edits part of a new version and rebuilds
+  the map from them. A later `convert` replaces them in the plain copy; that version stays in `.revisions/`.
+  Files you deleted are written again.
+- **One conversion at a time** writes to a folder; a second one, also from the web app, ends with a message.
+- **After a crash** the next command restores the version before. `convert` with `--until` up to `segment` only fills the
+  stored stages and leaves the published files as they are.
+- **Folders from earlier versions** are stored as they are (`.revisions/adopted-…`) before anything is replaced.
+- **Disk space**: old versions are never deleted by themselves. Any folder in `.revisions/` that `current.json` doesn't name can go.
+
+A program that reads several files should take them from the version named in `current.json`. The plain files are replaced
+one after the other, so for a moment they can belong to two versions:
+
+```python
+import json
+from pathlib import Path
+
+out = Path("out/book")
+version = out / json.loads((out / "current.json").read_text())["path"]
+manifest = json.loads((version / "manifest.json").read_text())
+```
+
+`doc2topics.publish.resolve_export(out)` does the same and also reads folders without a `current.json`.
 
 ### Memory and requests
 
@@ -264,7 +300,7 @@ For other web apps; runs on the same server. These endpoints read `DOC2TOPICS_CO
 |---|---|
 | `POST /convert` (multipart `file`, optional `config` JSON) | synchronous; returns manifest + each topic's Markdown. 422 if the settings can't work here |
 | `POST /jobs` → `GET /jobs/{id}` | background job for long books |
-| `GET /jobs/{id}/download` | zip of the topic folder |
+| `GET /jobs/{id}/download` | zip of the files listed in the manifest |
 | `GET /jobs/{id}/topics/{file}`, `GET /jobs/{id}/assets/{name}` | single topic / image |
 
 ## Relationship map

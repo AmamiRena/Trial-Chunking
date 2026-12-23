@@ -1,7 +1,8 @@
 """End-to-end: source file -> IR blocks -> captions -> topics -> Markdown folder -> relationship map.
 
 Each step is a stage of its own (see stages.py): it works from the stored output of the step before it,
-keeps its own output and log, and is only executed when its input or its settings changed.
+keeps its own output and log, and is only executed when its input or its settings changed. What the last
+two write is published in one step at the end (see publish.py).
 """
 
 from __future__ import annotations
@@ -19,9 +20,21 @@ from .enrich.captions import caption_pictures
 from .enrich.formulas import PROMPT_VERSION, repair_formulas
 from .ingest.assets import AssetWriter
 from .ir import Block
+from .publish import (
+    Export,
+    OutputConflict,
+    PublishError,
+    begin_export,
+    changed_files,
+    commit_export,
+    output_lock,
+    recover_export,
+    refuse_changed,
+    resolve_export,
+)
 from .relate import GRAPH_FILE, write_graph
 from .relate.graph import read_topics
-from .render.index import write_output
+from .render.index import write_manifest, write_output
 from .requirements_check import RequirementError, check_requirements
 from .run_logging import log_scope
 from .segment import segment
@@ -36,7 +49,7 @@ from .stages import (
     load_topics,
     save_blocks,
     save_topics,
-    write_json,
+    sha256_of,
 )
 from .stages import load_blocks as load_stored_blocks
 
@@ -46,14 +59,6 @@ MARKDOWN_SUFFIXES = {".md", ".markdown"}
 # applied after docling, so changing them doesn't read the PDF again; the engine settings don't affect
 # docling, and leaving them out keeps older caches valid
 _NOT_DOCLING = {"drop_picture_classes", "formula_repair", "formula_repair_model", "ocr_engine", "ocr_model"}
-
-
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _docling_cache(cfg: Config, cache: Path, sha: str) -> Path:
@@ -148,21 +153,24 @@ def convert(
     src, out_dir = Path(src), Path(out_dir)
     if until not in STAGES:
         raise ValueError(f"Unknown stage '{until}'. Stages: {', '.join(STAGES)}")
-    with log_scope():
-        return _convert(src, out_dir, cfg, on_stage, until)
-
-
-def _convert(src: Path, out_dir: Path, cfg: Config, on_stage: Callable[[str], None], until: str) -> dict:
-    sha = _sha256(src)
-    cache = out_dir / ".cache"
-    store = StageStore(cache)
-    suffix = src.suffix.lower()
+    sha = sha256_of(src)
     # Said now, not after minutes of reading. Once a document has been read, what the later stages need may be
     # stored as well; then each of them only asks for its model when an answer is missing.
-    missing = check_requirements(cfg, suffix, "convert", until)
-    if missing and not store.has("read", _read_settings(src, cfg), sha):
+    missing = check_requirements(cfg, src.suffix.lower(), "convert", until)
+    if missing and not StageStore(out_dir / ".cache").has("read", _read_settings(src, cfg), sha):
         raise RequirementError(missing)
+    with log_scope(), output_lock(out_dir):
+        recover_export(out_dir)
+        if list(STAGES).index(until) >= list(STAGES).index("render"):
+            refuse_changed(out_dir)
+        return _convert(src, sha, out_dir, cfg, on_stage, until)
+
+
+def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable[[str], None], until: str) -> dict:
+    cache = out_dir / ".cache"
+    store = StageStore(cache)
     store.start_run()
+    suffix = src.suffix.lower()
     requests = cfg.resources.max_requests
     embedder = once(lambda: make_embeddings(cfg.embeddings))  # loaded by the first stage that needs it
 
@@ -208,15 +216,15 @@ def _convert(src: Path, out_dir: Path, cfg: Config, on_stage: Callable[[str], No
         return Outcome(f"{len(topics)} topics")
 
     def render(folder: Path) -> Outcome:
-        _publish_assets(latest.folder, out_dir)
+        link_assets(latest.folder, draft)
         meta = {"title": title, "source": src.name, "source_sha256": sha, "config": json.loads(cfg.model_dump_json())}
-        manifest.update(write_output(load_topics(latest.folder), out_dir, meta))
-        shutil.copy2(out_dir / "manifest.json", folder)
+        manifest.update(write_output(load_topics(latest.folder), draft, meta))
+        shutil.copy2(draft / "manifest.json", folder)
         return Outcome(f"{len(manifest['topics'])} topic files, {manifest['total_tokens']} tokens")
 
     def relate(folder: Path) -> Outcome:
         loaded = embedder() if embedder.cache_info().currsize else None  # else only if a text isn't cached
-        return _relate_outcome(write_graph(load_topics(latest.folder), out_dir, manifest, cfg, loaded), out_dir, folder)
+        return _relate_outcome(write_graph(load_topics(latest.folder), folder, manifest, cfg, cache, loaded))
 
     def done(stage: str) -> bool:
         return list(STAGES).index(stage) >= list(STAGES).index(until)
@@ -254,34 +262,72 @@ def _convert(src: Path, out_dir: Path, cfg: Config, on_stage: Callable[[str], No
         return manifest
 
     on_stage(STAGES["render"])
-    # always: takes a moment, and the files may have been edited or deleted
-    store.run("render", {}, latest.digest, render, reuse=False)
-    if done("render"):
-        return manifest
-
-    if cfg.relate.enabled:
-        on_stage(STAGES["relate"])
-        graph = store.run("relate", _relate_settings(cfg), latest.digest, relate)
-        shutil.copy2(graph.folder / GRAPH_FILE, out_dir / GRAPH_FILE)
-    else:
-        store.skip("relate", "switched off")
-    return manifest
+    with begin_export(out_dir) as draft:
+        # always: takes a moment, and the published files may have been deleted
+        store.run("render", {}, latest.digest, render, reuse=False)
+        if not done("render"):
+            if cfg.relate.enabled:
+                on_stage(STAGES["relate"])
+                graph = store.run("relate", _relate_settings(cfg), f"{latest.digest} {src.name}", relate)
+                shutil.copy2(graph.folder / GRAPH_FILE, draft)
+            else:
+                store.skip("relate", "switched off")
+        return commit_export(out_dir, draft)
 
 
 def relate_again(out_dir: str | Path, cfg: Config | None = None) -> dict:
-    """Rebuild graph.json from the topic files of an earlier conversion; returns the graph."""
+    """Rebuild graph.json from the topic files of an earlier conversion; returns the graph.
+
+    Topics that were edited by hand are taken as they are now and become part of the new version.
+    """
     out_dir, cfg = Path(out_dir), cfg or Config()
-    topics, manifest = read_topics(out_dir)
     graph: dict = {}
+    _published(out_dir)
 
     def relate(folder: Path) -> Outcome:
-        graph.update(write_graph(topics, out_dir, manifest, cfg))
-        return _relate_outcome(graph, out_dir, folder)
+        graph.update(write_graph(topics, folder, manifest, cfg, out_dir / ".cache"))
+        return _relate_outcome(graph)
 
-    files = digest_of([out_dir / t["file"] for t in manifest["topics"]], out_dir)
-    with log_scope():
-        StageStore(out_dir / ".cache").run("relate", _relate_settings(cfg), f"files {files}", relate, reuse=False)
+    with log_scope(), output_lock(out_dir):
+        recover_export(out_dir)
+        with begin_export(out_dir) as draft:
+            manifest = _copy_with_edits(out_dir, draft)
+            topics = read_topics(draft, manifest)
+            files = digest_of([draft / t["file"] for t in manifest["topics"]], draft)
+            result = StageStore(out_dir / ".cache").run("relate", _relate_settings(cfg), f"files {files}", relate, reuse=False)
+            shutil.copy2(result.folder / GRAPH_FILE, draft)
+            commit_export(out_dir, draft)
     return graph
+
+
+def _published(out_dir: Path) -> Export:
+    if export := resolve_export(out_dir):
+        return export
+    raise PublishError(f"{out_dir} has no manifest.json; run `doc2topics convert` first")
+
+
+def _copy_with_edits(out_dir: Path, draft: Path) -> dict:
+    """The current version without its map, with the topics as they are in the output folder now."""
+    export = _published(out_dir)
+    manifest = export.manifest
+    entries = {t["file"]: t for t in manifest["topics"]}
+    edited = changed_files(out_dir)
+    if others := [name for name in edited if name not in entries]:
+        raise OutputConflict(out_dir, dict.fromkeys(others, "changed since it was written"))
+    names = [name for name in export.files if name != GRAPH_FILE]
+    if gone := [name for name in names if not (out_dir / name).is_file()]:
+        raise PublishError(f"{', '.join(gone[:5])} is missing from {out_dir}. Convert the document again to restore it.")
+    for name in names:
+        (draft / name).parent.mkdir(exist_ok=True)
+        shutil.copy2(out_dir / name, draft / name)
+    if edited:
+        log.info("%d topics were edited by hand; they are kept as they are", len(edited))
+        for name, topic in zip(entries, read_topics(draft, manifest), strict=True):
+            if name in edited:
+                entries[name] |= {"tokens": topic.tokens, "sha1": hashlib.sha1((draft / name).read_bytes()).hexdigest()}
+        manifest["total_tokens"] = sum(t["tokens"] for t in manifest["topics"])
+    write_manifest(manifest, draft)
+    return manifest
 
 
 def _relate_settings(cfg: Config) -> dict:
@@ -291,14 +337,5 @@ def _relate_settings(cfg: Config) -> dict:
     return settings
 
 
-def _relate_outcome(graph: dict, out_dir: Path, folder: Path) -> Outcome:
-    shutil.copy2(out_dir / GRAPH_FILE, folder)
+def _relate_outcome(graph: dict) -> Outcome:
     return Outcome(f"{len(graph['edges'])} links, {len(graph['concepts'])} concepts")
-
-
-def _publish_assets(stage: Path, out_dir: Path) -> None:
-    """Copies, not links: someone may edit a published picture, and the stored one must stay as it is."""
-    AssetWriter(out_dir).reset()
-    for picture in (stage / "assets").glob("fig-*.png"):
-        (out_dir / "assets").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(picture, out_dir / "assets")

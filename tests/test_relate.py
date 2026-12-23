@@ -386,3 +386,4 @@ def test_missing_api_key_is_a_short_message_and_keeps_the_map(tmp_path, monkeypa
 def test_relate_needs_a_converted_folder(tmp_path):
     result = CliRunner().invoke(app, ["relate", str(tmp_path)])
     assert result.exit_code != 0 and "manifest.json" in result.output
+    assert not list(tmp_path.iterdir())  # nothing is created in a folder given by mistake

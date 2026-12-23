@@ -12,13 +12,14 @@ from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from ..pipeline import _sha256 as file_sha256
+from ..publish import CURRENT, GRAPH, MANIFEST, Export, output_lock, resolve_export
 from ..render.markdown import slugify
 from ..run_logging import log_scope
-from ..stages import StageStore
+from ..stages import StageStore, read_json, sha256_of
 from .stored import delete_cache, describe_caches, describe_stages
 
 log = logging.getLogger(__name__)
@@ -62,7 +63,11 @@ class _JobLog(logging.Handler):
 
 
 class Document:
-    """``out/<name>/``. Files this app adds live in ``.cache/``: the original file and its run options."""
+    """``out/<name>/``. Files this app adds live in ``.cache/``: the original file and its run options.
+
+    What is read from one Document belongs together, even if a job publishes a new version meanwhile; so every
+    request takes a new one.
+    """
 
     def __init__(self, folder: Path):
         self.dir = folder
@@ -72,27 +77,25 @@ class Document:
 
     @property
     def exists(self) -> bool:
-        ours = (self.dir / "manifest.json").exists() or self._run_file.exists()
+        ours = any(file.exists() for file in (self.dir / CURRENT, self.dir / MANIFEST, self._run_file))
         return ours and self.dir.is_dir() and not self.dir.is_symlink()
 
-    def _json(self, path: Path) -> dict | None:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return data if isinstance(data, dict) else None
+    @cached_property
+    def export(self) -> Export | None:
+        """The current version, None before the first one."""
+        return resolve_export(self.dir)
 
     @property
     def manifest(self) -> dict | None:
-        return self._json(self.dir / "manifest.json")
+        return self.export.manifest if self.export else None
 
     @property
     def graph(self) -> dict | None:
-        return self._json(self.dir / "graph.json")
+        return self.export.graph if self.export else None
 
     @property
     def run(self) -> dict:
-        return self._json(self._run_file) or {}
+        return read_json(self._run_file)
 
     def save_run(self, **values: Any) -> None:
         self.cache.mkdir(parents=True, exist_ok=True)
@@ -133,34 +136,21 @@ class Document:
             "tokens": m["total_tokens"] if m else 0,
             "created": m.get("created") if m else None,
             "has_source": self.source is not None,
-            "has_map": (self.dir / "graph.json").exists(),
+            "has_map": bool(self.export and self.export.path(GRAPH)),
             "last_overrides": self.last_overrides,
         }
 
     def topic_file(self, name: str) -> tuple[dict, Path]:
         entry = next((t for t in (self.manifest or {}).get("topics", []) if t["file"] == name), None)
-        path = self.dir / Path(name).name
-        if entry is None or not path.is_file():
+        if entry is None or not (path := self.export.root / name).is_file():
             raise LibraryError(404, "Unknown topic")
         return entry, path
 
     def asset(self, name: str) -> Path:
-        path = self.dir / "assets" / Path(name).name
-        if not path.is_file():
+        path = self.export.path(f"assets/{name}") if self.export else None
+        if path is None or not path.is_file():
             raise LibraryError(404, "Unknown picture")
         return path
-
-    def install(self, staging: Path) -> None:
-        """Replace the previous output with a finished run; other files in the folder are left alone."""
-        for old in [*self.dir.glob("[0-9]*-*.md"), *(self.dir / "assets").glob("fig-*.png"), self.dir / "graph.json"]:
-            old.unlink(missing_ok=True)
-        for new in staging.rglob("*"):
-            rel = new.relative_to(staging)
-            if rel.parts[0] == ".cache" or new.is_dir():
-                continue
-            target = self.dir / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            new.replace(target)
 
 
 def clean_filename(name: str) -> str:
@@ -221,7 +211,7 @@ class Library:
             try:
                 path = incoming.save_source(filename, stream)
                 expected = (doc.manifest or {}).get("source_sha256")
-                if expected and file_sha256(path) != expected:
+                if expected and sha256_of(path) != expected:
                     raise LibraryError(409, f"This isn't the file “{doc.name}” was made from. Convert it as a new document instead.")
                 (doc.cache / "source").mkdir(parents=True, exist_ok=True)
                 path.replace(doc.cache / "source" / path.name)
@@ -271,40 +261,35 @@ class Library:
     def delete_stage(self, doc: Document, stage: str, key: str) -> None:
         with self._lock:
             self._check_idle(doc)
-            if not StageStore(doc.cache).delete(stage, key):
-                raise LibraryError(404, "Unknown stage result")
+            with output_lock(doc.dir):
+                if not StageStore(doc.cache).delete(stage, key):
+                    raise LibraryError(404, "Unknown stage result")
 
     def clear_stages(self, doc: Document) -> None:
         with self._lock:
             self._check_idle(doc)
-            StageStore(doc.cache).clear()
+            with output_lock(doc.dir):
+                StageStore(doc.cache).clear()
 
     def delete_cache(self, doc: Document, name: str) -> None:
         with self._lock:
             self._check_idle(doc)
-            if not delete_cache(doc.cache, name):
-                raise LibraryError(404, "Unknown stored file")
+            with output_lock(doc.dir):
+                if not delete_cache(doc.cache, name):
+                    raise LibraryError(404, "Unknown stored file")
 
     def delete(self, doc: Document) -> None:
         with self._lock:
             self._check_idle(doc)
-            shutil.rmtree(doc.dir)
+            with output_lock(doc.dir):
+                shutil.rmtree(doc.dir)
             self.jobs.pop(doc.name, None)
 
 
 def convert_document(doc: Document, cfg, on_stage: Callable[[str], None]) -> None:
-    """Convert into a staging folder first: a failed run must not damage the topics already there."""
     from ..pipeline import convert
 
-    staging = doc.cache / "staging"
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
-    (staging / ".cache").symlink_to(doc.cache, target_is_directory=True)  # slow results are kept even on failure
-    try:
-        convert(doc.source, staging, cfg, on_stage=on_stage)
-        doc.install(staging)
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+    convert(doc.source, doc.dir, cfg, on_stage=on_stage)
 
 
 def relate_document(doc: Document, cfg, on_stage: Callable[[str], None]) -> None:
