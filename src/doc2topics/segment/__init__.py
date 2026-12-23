@@ -6,18 +6,18 @@ from langchain_core.embeddings import Embeddings
 
 from ..config import ChunkingConfig
 from ..ir import Block, Topic
-from .semantic import merge_undersized, split_oversized
+from .semantic import Divide, greedy, merge_undersized, split_oversized
 from .structural import build_sections, chapter_regions, choose_split_level, infer_heading_levels, split_at_subheadings
 
 
-def segment(blocks: list[Block], cfg: ChunkingConfig, embedder: Embeddings | None, doc_title: str) -> list[Topic]:
+def segment(blocks: list[Block], cfg: ChunkingConfig, embedder: Embeddings | None, doc_title: str, divide: Divide = greedy) -> list[Topic]:
     infer_heading_levels(blocks)
     auto = cfg.split_level == "auto"
     level = choose_split_level(blocks, cfg.max_tokens) if auto else cfg.split_level
     topics = build_sections(blocks, level, doc_title)
     if auto:
         topics = [part for t in topics for part in split_at_subheadings(t, cfg.max_tokens)]
-    topics = [piece for t in topics for piece in split_oversized(t, embedder, cfg)]
+    topics = [piece for t in topics for piece in split_oversized(t, embedder, cfg, divide)]
     regions = chapter_regions(blocks)
     chapter = dict(zip(map(id, blocks), regions))
     heading = {0: None}  # of every chapter

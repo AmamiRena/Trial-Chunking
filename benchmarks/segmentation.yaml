@@ -1,0 +1,394 @@
+# Chapters to compare ways of splitting a long section, labelled before anything was run on them. What came of it is in segmentation.py.
+#
+# Marks between two paragraphs:
+#   <!-- cut -->      the subject changes: a good place for a cut
+#   <!-- chapter -->  a chapter begins: there has to be a cut
+#   <!-- keep -->     both belong together (a worked example, a table and the text that explains it): no cut
+# Between other paragraphs a cut breaks nothing, but the subject is still the same.
+#
+# held_out: true = not looked at while choosing between variants of an algorithm, only for the comparison at the end.
+
+- name: harbour pilots
+  held_out: false
+  text: |
+    # Bringing a ship into port
+
+    A captain who has crossed an ocean without help still hands over the bridge a few miles before the harbour. The pilot who climbs aboard knows the last stretch better than any chart.
+
+    Pilots spend years on the same water. They learn where the current sets towards the breakwater, which buoys drag in a gale and how the bottom shifts after the winter floods.
+
+    Most of them were ship's officers first. The licence takes several hundred trips beside a senior pilot, and it only counts for one port.
+
+    <!-- cut -->
+
+    The transfer itself is the most dangerous part of the job. A small boat runs alongside at eight knots, and the pilot steps from its deck to a rope ladder.
+
+    Ladders are inspected before every use, but wet ropes, ice and a rolling hull still cause accidents. Most of them happen in the last two metres.
+
+    Some ports have switched to helicopters. They work in heavier seas, although a single trip costs as much as a week of boat rides.
+
+    <!-- cut -->
+
+    Once inside, tugs take over what the engine can't do. A container ship has the side of an apartment block, and at walking speed its rudder hardly bites.
+
+    Two tugs hold the stern while a third pushes the bow around. Their masters answer the pilot's orders with short blasts of the whistle or a word on the radio.
+
+    Modern tugs turn their propellers in any direction. They can pull sideways with full power, which older ones could only do by leaning on the hull.
+
+    <!-- cut -->
+
+    Who pays when something goes wrong has been argued for centuries. In most countries the captain stays responsible even while the pilot gives the orders.
+
+    Insurers accept this rule because it is simple. A pilot could never cover the loss of a ship, and suing one would only make others leave the profession.
+
+    Fees are set by the port and depend on length and draught. A large tanker pays more for two hours of pilotage than its crew earns in a week.
+
+- name: early repayment
+  held_out: false
+  text: |
+    # Measuring early repayment
+
+    Borrowers may repay a mortgage before it is due. For the investor who holds the pool this is a nuisance, because the money comes back when rates are low.
+
+    The monthly share that is repaid early is called single monthly mortality. It leaves out the instalment that was due anyway.
+
+    $$SMM = \frac{E}{B - S}$$
+
+    where E is the early repayment, B the balance at the start of the month and S the scheduled principal.
+
+    <!-- cut -->
+
+    **Example 1.** A pool has a balance of 40 million at the start of May. Scheduled principal is 100,000, and borrowers send in 379,000 in total.
+
+    <!-- keep -->
+
+    **Solution.** Only the part above the schedule counts, so E is 279,000. The base is 39.9 million.
+
+    $$SMM = \frac{279000}{39900000} = 0.7\%$$
+
+    <!-- keep -->
+
+    In words: of every 1,000 that could have been repaid early in May, seven were. ∎
+
+    <!-- cut -->
+
+    Investors quote a yearly rate instead. It compounds, since each month's share is taken from what the months before have left.
+
+    $$CPR = 1 - (1 - SMM)^{12}$$
+
+    A yearly figure is easier to compare with a coupon. It also hides the seasons: families move in summer, so June is high and January low.
+
+    <!-- cut -->
+
+    **Example 2.** Take the share of 0.7 percent from the first example and assume it stays the same for a year.
+
+    <!-- keep -->
+
+    **Solution.** Each month 99.3 percent remain. After twelve months that is 91.9 percent, so the yearly rate is 8.1 percent.
+
+    <!-- keep -->
+
+    Multiplying by twelve would give 8.4 percent, which is too much because it forgets the shrinking base. ∎
+
+    <!-- cut -->
+
+    What drives these figures is mostly the interest rate. When new loans become a point cheaper than old ones, it pays to refinance in spite of the fees.
+
+    House prices matter as well. Someone whose home has lost value gets no new loan, however low the rate may be.
+
+    A pool that has been through a wave of refinancing reacts less to the next one. Those who watch rates have already left, and analysts call this burnout.
+
+- name: batteries
+  held_out: false
+  text: |
+    # Batteries for small boats
+
+    The oldest kind is still the cheapest. Lead plates hang in acid, and the cell delivers two volts whatever its size.
+
+    Its weakness is depth: drawn below half its charge a few dozen times, a starter battery is ruined. Types for trailers have thicker plates and survive longer.
+
+    <!-- cut -->
+
+    Three other chemistries have come down in price. The table shows what a buyer pays for them and how often they can be charged.
+
+    | Chemistry | Price per kWh | Cycles |
+    |---|---|---|
+    | AGM | 180 | 600 |
+    | LFP | 320 | 4000 |
+    | NMC | 260 | 1500 |
+
+    <!-- keep -->
+
+    Per cycle the dearest one is the cheapest. A boat that is used every weekend reaches 600 cycles in about eight years, one with people living aboard in two.
+
+    <!-- cut -->
+
+    Lithium cells must not be charged below freezing. Metal then grows on the electrode and can pierce the separator, sometimes months later.
+
+    A management circuit cuts the current before that happens. Cheap packs leave it out or measure the temperature at a single point.
+
+    Fire is rare, but it can't be put out with a blanket. Water is the right answer even on a boat, because it cools the neighbouring cells.
+
+    <!-- cut -->
+
+    How large should the bank be? Add up what runs in a day, in ampere hours at the voltage of the boat.
+
+    | Device | Hours | Ampere hours |
+    |---|---|---|
+    | Fridge | 10 | 40 |
+    | Lights | 5 | 5 |
+    | Pilot | 8 | 24 |
+
+    <!-- keep -->
+
+    That makes 69 for a day at sea. For lead twice as much is needed, since only half can be used, and a reserve for a day without sun doubles it again.
+
+    <!-- cut -->
+
+    Solar panels refill the bank without noise. On a cabin roof 200 watts bring about 60 ampere hours on a summer day, and a fifth of that in November.
+
+    A shadow from the boom across a few cells takes away most of the yield. Wiring the panels in parallel keeps the others going.
+
+- name: running a kitchen
+  held_out: false
+  text: |
+    # Notes for new kitchen staff
+
+    ## Before service
+
+    Arrive at two. Check the board for bookings, allergies and what has to be used up today.
+
+    Label everything you open: name, date, initials. What has no label goes into the bin, whoever made it.
+
+    <!-- cut -->
+
+    ## Knives
+
+    Use your own knife or one from the rack, never one from a colleague's station. Sharpen it before the shift, not during it.
+
+    Carry it with the point down and say "knife" when you pass behind somebody. Never leave one in the sink.
+
+    <!-- cut -->
+
+    ## Temperatures
+
+    Fridges stay below five degrees, and are written down at noon and at six. If one is warmer, tell the head chef before you move anything.
+
+    Poultry has to reach 74 degrees in the middle. Minced meat needs the same, while a steak may stay pink because only its surface carries germs.
+
+    Soup is cooled in flat trays, not in the pot. It has to pass from 60 to 10 degrees within two hours.
+
+    <!-- cut -->
+
+    ## Calling orders
+
+    The person at the pass reads the ticket aloud, and every station answers "yes". No answer means the order wasn't heard, and it is called again.
+
+    Times are given in minutes to the plate. "Two on the fish" starts the sauce, the garnish and the hot plates.
+
+    <!-- cut -->
+
+    ## Closing
+
+    Wipe down from top to bottom, then sweep, then mop. Floors come last because everything falls on them.
+
+    Turn off the gas at the main valve and sign the sheet by the door. The last one out checks the cold room for people.
+
+- name: street trees
+  held_out: true
+  text: |
+    # Trees in the street
+
+    A tree in a pavement lives on what fits into a pit the size of a bathtub. In a forest the same species would reach through ten times as much soil.
+
+    Rain runs off the asphalt before it reaches the roots. What does arrive carries salt in winter and oil all year.
+
+    Few of them grow old. Half of the trees planted along main roads are gone after twenty years, whereas their cousins in parks are just beginning to flower.
+
+    <!-- cut -->
+
+    Cities plant them all the same, because shade is the cheapest way to cool a street. Under a closed canopy the pavement stays up to fifteen degrees cooler.
+
+    Leaves also evaporate water, and that takes heat out of the air. A mature lime tree does the work of several air conditioners on a hot afternoon.
+
+    The effect ends a few dozen metres away. Ten small groups help more people than one large park at the edge of town.
+
+    <!-- cut -->
+
+    Choosing the species has become a gamble. Those that thrived for a century now suffer from dry springs, and a new beetle arrives every few years.
+
+    Nurseries look to cities further south whose climate resembles what is expected here in 2070. Hop hornbeam and silver linden have passed the first trials.
+
+    No kind should make up more than a tenth of the stock. Where whole avenues were elms, one fungus emptied them within a decade.
+
+    <!-- cut -->
+
+    Below the ground the quarrel is with pipes. Roots follow the warmth and moisture of a leaking sewer and widen every crack they find.
+
+    Engineers answer with barriers of plastic, or with a coarse gravel that carries the traffic and still leaves gaps for roots.
+
+    Whoever digs for a cable must keep two metres away from the trunk. In practice the rule is broken daily, and the damage shows only years later.
+
+    <!-- cut -->
+
+    Residents rarely object to the trees themselves. They object to blossoms on the windscreen, starlings at five in the morning and a dark living room.
+
+    Letting neighbours choose between two species, and naming one person who answers the telephone, settles most complaints before they reach the council.
+
+- name: thinning paint
+  held_out: true
+  text: |
+    # Mixing and thinning
+
+    Paint is sold thicker than a spray gun can use it. How much thinner it needs is given as a share of the paint, not of the finished mix.
+
+    $$T = r \cdot P$$
+
+    Here P is the volume of paint, r the ratio on the label and T the thinner to add.
+
+    People who take the ratio from the total put in too little, and wonder why the gun spits.
+
+    <!-- cut -->
+
+    **Example 1.** A door needs 0.6 litres of paint, and the label asks for 15 percent of thinner.
+
+    <!-- keep -->
+
+    **Solution.** The thinner is 0.15 times 0.6, which gives 0.09 litres.
+
+    <!-- keep -->
+
+    The cup then holds 0.69 litres. Fill it to three quarters at most, or it drips from the vent. ∎
+
+    <!-- cut -->
+
+    Temperature changes everything. A paint that runs like milk at 25 degrees is honey in an unheated shed.
+
+    Painters measure how long a small cup with a hole takes to empty. Twenty seconds suit most guns, thirty a roller.
+
+    <!-- cut -->
+
+    **Example 2.** At 12 degrees the cup needs 34 seconds, and the gun wants 20. Each additional percent of thinner saves about two seconds.
+
+    <!-- keep -->
+
+    **Solution.** Fourteen seconds are missing, so the paint needs seven percent more.
+
+    $$r = 0.15 + 0.07 = 0.22$$
+
+    <!-- keep -->
+
+    Warming the tin in a bucket of water would do the same without thinning the colour. Try that first. ∎
+
+    <!-- cut -->
+
+    Coats dry from the outside. A second one on top of a skin traps the solvent, and weeks later the surface wrinkles.
+
+    Press a fingernail into a hidden corner. If it leaves a mark, wait another day, whatever the tin says.
+
+    Sanding between coats gives the next one something to hold. It takes ten minutes and saves the whole job.
+
+- name: green coffee
+  held_out: true
+  text: |
+    # How coffee is traded
+
+    Coffee leaves the farm as cherries and the country as green beans. In between it is pulped, washed, dried on patios and hulled.
+
+    Washing needs plenty of water. Where that is short, the cherries dry whole, which gives a heavier and sweeter cup but spoils easily in the rain.
+
+    <!-- cut -->
+
+    Two species make up nearly all of the harvest. They differ in taste, in height above the sea and in what they cost.
+
+    | Species | Altitude in m | Caffeine | Price in cents |
+    |---|---|---|---|
+    | Arabica | 900 to 2000 | 1.2 % | 190 |
+    | Robusta | 0 to 800 | 2.2 % | 110 |
+
+    <!-- keep -->
+
+    The extra caffeine keeps insects away, which is why the second one copes with the lowlands. Roasters use it for body and foam.
+
+    <!-- cut -->
+
+    Prices are made in New York and London. A contract covers 37,500 pounds of beans for a month in the future, and few of them end with a delivery.
+
+    An exporter sells such contracts to fix the price of beans that are still at sea. If the market falls, the gain on the paper makes up for the loss on the ship.
+
+    Funds trade far more than exporters do. When they leave all at once, farmers see their income halve without a single tree having changed.
+
+    <!-- cut -->
+
+    Before it is shipped every lot is tasted. Three people roast a sample, pour water on it, and slurp from a spoon to spread it across the tongue.
+
+    Defects are counted in 300 grams of beans. The table gives the limits of the best grade.
+
+    | Defect | Allowed |
+    |---|---|
+    | Black bean | 0 |
+    | Broken bean | 5 |
+    | Insect holes | 5 |
+
+    <!-- keep -->
+
+    One black bean is enough to lose the grade, since a single one can be tasted in the cup.
+
+    <!-- cut -->
+
+    In the warehouse the clock starts again. Green beans keep for a year in jute, and longer in sealed bags that hold back the damp.
+
+    Old crop smells of straw. Blenders hide it among fresher lots, and tasters are paid to find it.
+
+- name: cycling handbook
+  held_out: true
+  text: |
+    # Chapter 1 Choosing a bicycle
+
+    ## Frame size
+
+    Stand over the frame with both feet on the ground. Two fingers of space are enough for the city, a hand's width for rough tracks.
+
+    Reach matters more than height. If your elbows are locked when you hold the bars, the frame is too long.
+
+    <!-- cut -->
+
+    ## Gears
+
+    Hub gears are sealed and need little care. They are heavier, and a flat rear tyre takes twice as long to mend.
+
+    Derailleurs offer more steps for less money. Dirt wears them down, and a chain lasts some 3,000 kilometres.
+
+    <!-- cut -->
+
+    ## Brakes
+
+    Rim brakes are light and can be repaired anywhere. In the rain they need a full turn of the wheel before they grip.
+
+    Discs bite at once, wet or dry. Worn pads must be changed before the metal shows, otherwise the disc is ruined as well.
+
+    <!-- chapter -->
+
+    # Chapter 2 Riding in traffic
+
+    ## Position
+
+    Keep a metre away from parked cars. A door opens in less than a second, and nobody looks into the mirror.
+
+    In a narrow street ride in the middle. Drivers who can't pass wait, while those who almost can will try.
+
+    <!-- cut -->
+
+    ## Junctions
+
+    Most serious accidents happen when a lorry turns. Its driver can't see anything beside the cabin, so stay behind it, even if the lane beside it is free.
+
+    Turning across the traffic in two steps costs half a minute. Ride straight over, stop, and cross with the next green light.
+
+    <!-- cut -->
+
+    ## At night
+
+    A lamp in front lets others see you, and one with a proper beam lets you see the road. Aim it so that its upper edge meets the ground ten metres ahead.
+
+    Reflectors on the pedals are the best signal from behind. They move up and down, and drivers know at once what that is.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
@@ -21,7 +22,7 @@ from .windows import PIECE_TOKENS, SPLIT, unit_rows, weighted_sums, windows
 log = logging.getLogger(__name__)
 
 _FOLLOW_ON = ("where", "with", "here", "and ", "so ", "i.e", "e.g", "thus", "hence")
-_FLAT = 1e-6  # distances that differ by less don't say where the subject changes
+FLAT = 1e-6  # distances that differ by less don't say where the subject changes
 _BOLD_LEAD = re.compile(r"^\*\*(.{3,80}?)\*\*")
 
 
@@ -66,25 +67,25 @@ def boundary_distances(units: list[list[Block]], embedder: Embeddings | None, wi
 def _shifts(dists: np.ndarray, prefix: np.ndarray, percentile: float) -> list[int]:
     """Boundaries where the subject changes, strongest first: peaks above the median that reach the percentile.
     Neighbouring boundaries with the same distance count once, as the one nearest the middle of the section."""
-    threshold, median = np.percentile(dists, percentile) - _FLAT, np.median(dists)
+    threshold, median = np.percentile(dists, percentile) - FLAT, np.median(dists)
     peaks = []
     start = 0
     while start < len(dists):
         end = start
-        while end + 1 < len(dists) and abs(dists[end + 1] - dists[start]) < _FLAT:
+        while end + 1 < len(dists) and abs(dists[end + 1] - dists[start]) < FLAT:
             end += 1
         around = [dists[i] for i in (start - 1, end + 1) if 0 <= i < len(dists)]
         if dists[start] > max([median, *around]) and dists[start] >= threshold:
             peaks.append(min(range(start, end + 1), key=lambda i: abs(prefix[i + 1] - prefix[-1] / 2)))
         start = end + 1
-    return sorted(peaks, key=lambda i: -round(dists[i] / _FLAT))  # stable: equal ones stay in reading order
+    return sorted(peaks, key=lambda i: -round(dists[i] / FLAT))  # stable: equal ones stay in reading order
 
 
 def partition(sizes: list[int], dists: np.ndarray, cfg: ChunkingConfig, semantic: bool) -> list[tuple[int, int, str]]:
     """Return [lo, hi) unit ranges with every range <= max_tokens where possible, and why each begins there."""
     n = len(sizes)
     prefix = np.concatenate([[0], np.cumsum(sizes)])
-    flat = not semantic or n < 3 or float(np.ptp(dists)) < _FLAT
+    flat = not semantic or n < 3 or float(np.ptp(dists)) < FLAT
 
     # 1) cut at strong topic shifts that keep every piece >= min_tokens
     edges = [0, n]
@@ -113,6 +114,13 @@ def partition(sizes: list[int], dists: np.ndarray, cfg: ChunkingConfig, semantic
     return [(a, b, "topic_shift" if a in shifts else "size") for a, b in ranges]
 
 
+Divide = Callable[[list[list[Block]], np.ndarray, ChunkingConfig, bool], list[tuple[int, int, str]]]
+
+
+def greedy(units: list[list[Block]], dists: np.ndarray, cfg: ChunkingConfig, semantic: bool) -> list[tuple[int, int, str]]:
+    return partition([sum(b.tokens for b in u) for u in units], dists, cfg, semantic)
+
+
 def _piece_title(blocks: list[Block], open_headings: list[Block]) -> tuple[str, list[str]] | None:
     """Title of a piece from its first lines, and the headings above it (``open_headings`` = those
     open where the piece starts)."""
@@ -136,7 +144,8 @@ def _open_headings(blocks: list[Block]) -> list[Block]:
     return stack
 
 
-def split_oversized(topic: Topic, embedder: Embeddings | None, cfg: ChunkingConfig) -> list[Topic]:
+def split_oversized(topic: Topic, embedder: Embeddings | None, cfg: ChunkingConfig, divide: Divide = greedy) -> list[Topic]:
+    """``divide`` decides between which units to cut; another way to do so is on trial in optimal.py."""
     if topic.tokens <= cfg.max_tokens:
         return [topic]
     units = make_units(topic.blocks)
@@ -144,7 +153,7 @@ def split_oversized(topic: Topic, embedder: Embeddings | None, cfg: ChunkingConf
         log.warning("Topic %r is %d tokens but cannot be split (single atomic unit)", topic.title, topic.tokens)
         return [replace(topic, oversize_reason=_oversize_reason(topic.blocks, cfg))]
     dists = boundary_distances(units, embedder)
-    ranges = partition([sum(b.tokens for b in u) for u in units], dists, cfg, semantic=embedder is not None)
+    ranges = divide(units, dists, cfg, embedder is not None)
     pieces = []
     for k, (lo, hi, reason) in enumerate(ranges, start=1):
         reason = reason if k > 1 else topic.split_reason
