@@ -100,9 +100,9 @@ SECTIONS: list[dict] = [
         "fields": [
             _f("relate.enabled", "Build the map when converting", "bool"),
             _f("relate.references", "Link explicit references", "bool", "“see Section 3.2”, “Figure 4”, “Eq. (5)”."),
-            _f("relate.concepts", "Link shared concepts", "bool", "Terms one topic defines and another uses."),
+            _f("relate.concepts", "Link shared concepts", "bool", "Terms one topic defines and another uses. All terms and where they are named go into concepts.jsonl."),
             _f("relate.max_concept_edges", "Concept links per topic", "int", "Strongest first.", min=0),
-            _f("relate.max_concept_share", "Ignore terms found in more than this share of topics", "number", min=0.01, max=1, step=0.05),
+            _f("relate.max_concept_share", "Leave out terms named in more than this share of topics", "number", "Only the map does, concepts.jsonl has them.", min=0.01, max=1, step=0.05),
             _f("relate.aliases", "Other names for a concept", "map", "One per line, for example: Loan-to-value ratio: LTV, loan to value"),
             _f("relate.ignore", "Terms that are never concepts", "list", "Separate with commas."),
             _f("relate.term_model", "Find undefined terms with", "choice", "“gliner2” also links terms a text uses without defining, which helps with prose. Runs on this computer; the first run downloads 1.5 GB.", options=TERM_MODELS),
@@ -116,8 +116,8 @@ SECTIONS: list[dict] = [
     },
     {
         "id": "confidence",
-        "title": "Trust in evidence",
-        "intro": "From 0 to 1. When a term is defined in several places, the most trusted kind wins. 0 rejects that kind of definition.",
+        "title": "Weight of evidence",
+        "intro": "From 0 to 1. It ranks links and is no probability. When a term is defined in several places, the kind with the highest weight wins. 0 rejects that kind of definition.",
         "fields": [
             _f("relate.confidence.formula", "Formula", "number", "CPR = 1-(1-SMM)^12", **SHARE),
             _f("relate.confidence.heading", "Heading", "number", "“Duration” as a heading", **SHARE),

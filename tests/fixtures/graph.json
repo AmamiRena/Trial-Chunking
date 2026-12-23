@@ -1,0 +1,381 @@
+{
+ "version": 1,
+ "title": "Bonds and shares",
+ "source": "book.md",
+ "nodes": [
+  {
+   "key": "3f3af8e556",
+   "id": "01",
+   "title": "1 Bonds",
+   "path": [],
+   "file": "01.md"
+  },
+  {
+   "key": "4c03552d7e",
+   "id": "02",
+   "title": "Bond Duration",
+   "path": [
+    "1 Bonds"
+   ],
+   "file": "02.md"
+  },
+  {
+   "key": "c664ceaedf",
+   "id": "03",
+   "title": "Credit",
+   "path": [
+    "1 Bonds"
+   ],
+   "file": "03.md"
+  },
+  {
+   "key": "6d734f0abd",
+   "id": "04",
+   "title": "Hedging",
+   "path": [
+    "1 Bonds"
+   ],
+   "file": "04.md"
+  },
+  {
+   "key": "a33ce8ba7e",
+   "id": "05",
+   "title": "Hedging (part 2)",
+   "path": [
+    "1 Bonds"
+   ],
+   "file": "05.md"
+  },
+  {
+   "key": "200b8698b6",
+   "id": "06",
+   "title": "Estimating Terminal Value",
+   "path": [
+    "Shares"
+   ],
+   "file": "06.md"
+  },
+  {
+   "key": "08b2ef0a0d",
+   "id": "07",
+   "title": "Discounting",
+   "path": [
+    "Shares"
+   ],
+   "file": "07.md"
+  }
+ ],
+ "concepts": [
+  {
+   "id": "bond-duration",
+   "label": "Bond Duration",
+   "aliases": [],
+   "defined_in": [
+    {
+     "topic": "4c03552d7e",
+     "method": "heading",
+     "evidence": "Bond Duration",
+     "block_id": "a380511dbb23cdc0"
+    }
+   ],
+   "used_in": [
+    "3f3af8e556",
+    "6d734f0abd"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "bonds",
+   "label": "Bonds",
+   "aliases": [],
+   "defined_in": [
+    {
+     "topic": "3f3af8e556",
+     "method": "heading",
+     "evidence": "1 Bonds",
+     "block_id": "b61e62d1f3c734c2"
+    }
+   ],
+   "used_in": [
+    "c664ceaedf"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "credit-spread",
+   "label": "Credit spread",
+   "aliases": [],
+   "defined_in": [
+    {
+     "topic": "c664ceaedf",
+     "method": "label",
+     "evidence": "Credit spread : The extra yield of a risky bond.",
+     "block_id": "5155e4510024e7bd"
+    },
+    {
+     "topic": "200b8698b6",
+     "method": "label",
+     "evidence": "Credit spread : A cost of debt.",
+     "block_id": "a41c15b978500868"
+    }
+   ],
+   "used_in": [
+    "6d734f0abd"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "terminal-value",
+   "label": "terminal value",
+   "aliases": [],
+   "defined_in": [
+    {
+     "topic": "200b8698b6",
+     "method": "mention",
+     "evidence": "Estimating Terminal Value",
+     "block_id": "ae762efb4bfac7a0"
+    }
+   ],
+   "used_in": [
+    "3f3af8e556",
+    "a33ce8ba7e",
+    "08b2ef0a0d"
+   ],
+   "depends_on": []
+  }
+ ],
+ "edges": [
+  {
+   "src": "3f3af8e556",
+   "dst": "4c03552d7e",
+   "type": "next",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "4c03552d7e",
+   "dst": "c664ceaedf",
+   "type": "next",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "c664ceaedf",
+   "dst": "6d734f0abd",
+   "type": "next",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "6d734f0abd",
+   "dst": "a33ce8ba7e",
+   "type": "next",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "a33ce8ba7e",
+   "dst": "200b8698b6",
+   "type": "next",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "200b8698b6",
+   "dst": "08b2ef0a0d",
+   "type": "next",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "4c03552d7e",
+   "dst": "3f3af8e556",
+   "type": "parent",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "c664ceaedf",
+   "dst": "3f3af8e556",
+   "type": "parent",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "6d734f0abd",
+   "dst": "3f3af8e556",
+   "type": "parent",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "a33ce8ba7e",
+   "dst": "3f3af8e556",
+   "type": "parent",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "a33ce8ba7e",
+   "dst": "6d734f0abd",
+   "type": "continues",
+   "method": "structural",
+   "confidence": 1.0,
+   "inferred": false
+  },
+  {
+   "src": "6d734f0abd",
+   "dst": "c664ceaedf",
+   "type": "references",
+   "method": "reference",
+   "confidence": 0.95,
+   "inferred": false,
+   "via": [
+    "figure 1"
+   ],
+   "evidence": "Bond duration tells how much to sell. Watch the credit spread, see Figure 1.",
+   "block_id": "4d3313652c98e73c",
+   "target_block_id": "22c5e22a5d43e31c"
+  },
+  {
+   "src": "3f3af8e556",
+   "dst": "4c03552d7e",
+   "type": "defined_later",
+   "method": "concept",
+   "confidence": 0.85,
+   "inferred": true,
+   "via": [
+    "bond-duration"
+   ],
+   "evidence": "Bond duration and terminal value are explained below.",
+   "evidence_role": "heading",
+   "block_id": "8e2a47fc03bc9ee4",
+   "target_block_id": "a380511dbb23cdc0"
+  },
+  {
+   "src": "3f3af8e556",
+   "dst": "200b8698b6",
+   "type": "defined_later",
+   "method": "term_model",
+   "confidence": 0.4,
+   "inferred": true,
+   "via": [
+    "terminal-value"
+   ],
+   "evidence": "Bond duration and terminal value are explained below.",
+   "evidence_role": "mention",
+   "block_id": "8e2a47fc03bc9ee4",
+   "target_block_id": "ae762efb4bfac7a0"
+  },
+  {
+   "src": "c664ceaedf",
+   "dst": "3f3af8e556",
+   "type": "prerequisite",
+   "method": "concept",
+   "confidence": 0.85,
+   "inferred": true,
+   "via": [
+    "bonds"
+   ],
+   "evidence": "Credit spread : The extra yield of a risky bond.",
+   "evidence_role": "heading",
+   "block_id": "5155e4510024e7bd",
+   "target_block_id": "b61e62d1f3c734c2"
+  },
+  {
+   "src": "6d734f0abd",
+   "dst": "4c03552d7e",
+   "type": "prerequisite",
+   "method": "concept",
+   "confidence": 0.85,
+   "inferred": true,
+   "via": [
+    "bond-duration"
+   ],
+   "evidence": "Bond duration tells how much to sell. Watch the credit spread, see Figure 1.",
+   "evidence_role": "heading",
+   "block_id": "4d3313652c98e73c",
+   "target_block_id": "a380511dbb23cdc0"
+  },
+  {
+   "src": "6d734f0abd",
+   "dst": "c664ceaedf",
+   "type": "prerequisite",
+   "method": "concept",
+   "confidence": 0.8,
+   "inferred": true,
+   "via": [
+    "credit-spread"
+   ],
+   "evidence": "Bond duration tells how much to sell. Watch the credit spread, see Figure 1.",
+   "evidence_role": "definition",
+   "block_id": "4d3313652c98e73c",
+   "target_block_id": "5155e4510024e7bd"
+  },
+  {
+   "src": "a33ce8ba7e",
+   "dst": "200b8698b6",
+   "type": "defined_later",
+   "method": "term_model",
+   "confidence": 0.4,
+   "inferred": true,
+   "via": [
+    "terminal-value"
+   ],
+   "evidence": "Terminal value matters less here.",
+   "evidence_role": "mention",
+   "block_id": "025bd1688afb2c7c",
+   "target_block_id": "ae762efb4bfac7a0"
+  },
+  {
+   "src": "200b8698b6",
+   "dst": "c664ceaedf",
+   "type": "also_defines",
+   "method": "concept",
+   "confidence": 0.8,
+   "inferred": true,
+   "via": [
+    "credit-spread"
+   ],
+   "evidence": "Credit spread : A cost of debt.",
+   "evidence_role": "definition",
+   "block_id": "a41c15b978500868",
+   "target_block_id": "5155e4510024e7bd"
+  },
+  {
+   "src": "08b2ef0a0d",
+   "dst": "200b8698b6",
+   "type": "prerequisite",
+   "method": "term_model",
+   "confidence": 0.4,
+   "inferred": true,
+   "via": [
+    "terminal-value"
+   ],
+   "evidence": "A high terminal value is suspicious.",
+   "evidence_role": "mention",
+   "block_id": "ae9e112a694c3233",
+   "target_block_id": "ae762efb4bfac7a0"
+  },
+  {
+   "src": "08b2ef0a0d",
+   "dst": "4c03552d7e",
+   "type": "similar",
+   "method": "embedding",
+   "confidence": 0.5,
+   "inferred": true,
+   "score": 0.572
+  }
+ ],
+ "unresolved_references": []
+}

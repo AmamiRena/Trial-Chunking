@@ -50,7 +50,7 @@ def make_legacy():
 
     def change(out):
         shutil.rmtree(out / ".revisions", ignore_errors=True)
-        for new in ("current.json", "blocks.jsonl"):
+        for new in ("current.json", "blocks.jsonl", "concepts.jsonl"):
             (out / new).unlink(missing_ok=True)
         m = json.loads((out / "manifest.json").read_text())
         old = {k: m[k] for k in OLD_KEYS} | {"topics": [{k: t[k] for k in OLD_TOPIC_KEYS} for t in m["topics"]]}

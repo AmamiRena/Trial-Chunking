@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from doc2topics import requirements_check
 from doc2topics.cli import app
 from doc2topics.config import ChunkingConfig, Config, RelateConfig
-from doc2topics.evidence import Location, Source
+from doc2topics.evidence import Location, Source, identify
 from doc2topics.ir import Block, Topic
 from doc2topics.pipeline import convert, relate_again
 from doc2topics.publish import PublishError, resolve_export
@@ -111,7 +111,96 @@ def test_figure_with_lost_caption_is_found_from_its_introduction():
     assert g["unresolved_references"] == []
 
 
+def P(caption):
+    return Block(kind="picture", md="", caption=caption, asset="a.png")
+
+
+def unresolved(g):
+    """[(src id, reference, ids of the candidates or None)]"""
+    ids = {n["key"]: n["id"] for n in g["nodes"]}
+    return [(ids[u["topic"]], u["ref"], [ids[c] for c in u["candidates"]] if "candidates" in u else None) for u in g["unresolved_references"]]
+
+
+def test_a_repeated_label_leads_to_the_one_in_the_same_section():
+    topics = [
+        topic("1.1 Curves", P("Figure 1: Yield curve"), H("1.1.1 Shape", 2), path=["1 Bonds"]),
+        topic("1.2 Use", T("Figure 1 shows it."), path=["1 Bonds"]),
+        topic("2.1 Payoffs", P("Figure 1: Payoff"), T("Figure 1 is above."), path=["2 Options"]),
+        topic("2.2 Use", T("Figure 1 shows it, not Table 7."), path=["2 Options"]),
+        topic("Summary", T("Figure 1 and Section 1.1.1 are important.")),
+    ]
+    g = graph(topics)
+    assert edges(g, "references") == {
+        ("02", "references", "01"): ["figure 1"],
+        ("04", "references", "03"): ["figure 1"],
+        ("05", "references", "01"): ["section 1.1.1"],
+    }
+    assert unresolved(g) == [("04", "table 7", None), ("05", "figure 1", ["01", "03"])]  # here it can be either: no guess
+
+
+def test_what_is_only_named_again_is_no_second_target():
+    topics = [
+        topic("Figures", T("Figure 2.1: Yield curve 14"), T("Table 1: Ratings 15"), T("Table 1 (cont'd)")),
+        topic("2.1 Curves", T("Figure 2.1: Yield curve"), P("figure"), path=["2 Bonds"]),
+        topic("2.2 Ratings", Block("table", "|a|\n|---|", caption="Table 1: Ratings"), path=["2 Bonds"]),
+        topic("2.2 Ratings", Block("table", "|b|\n|---|", caption="Table 1 (continued)"), path=["2 Bonds"]),
+        topic("Summary", T("See Figure 2.1, Table 1 and Section 2.2.")),
+    ]
+    identify([b for t in topics for b in t.blocks], "x")
+    g = graph(topics)
+    assert edges(g, "references") == {("05", "references", "02"): ["figure 2.1"], ("05", "references", "03"): ["table 1", "section 2.2"]}
+    assert g["unresolved_references"] == []
+    curve = next(e for e in g["edges"] if e.get("via") == ["figure 2.1"])
+    assert (curve["block_id"], curve["target_block_id"]) == (topics[4].blocks[1].source.id, topics[1].blocks[2].source.id)  # the picture itself
+
+
+def test_a_chapter_begins_where_its_number_stands():
+    topics = [
+        topic("Cold emails", T("CHAPTER 3"), T("Write to people.")),
+        topic("3 examples that work", T("As Chapter 4 says.")),  # the third chapter it is not
+        topic("Interviews", H("CHAPTER 4"), T("Chapter 3: Cold emails")),  # a page header
+        topic("CHAPTER 3 : COLD EMAILS", T("More on them. Chapter 4 follows.")),  # another one
+        topic("Last", T("We covered this in Chapter 3, not in Chapter 9.")),
+    ]
+    g = graph(topics)
+    assert edges(g, "references") == {
+        ("02", "references", "03"): ["chapter 4"],
+        ("04", "references", "03"): ["chapter 4"],
+        ("05", "references", "01"): ["chapter 3"],
+    }
+    assert unresolved(g) == [("05", "chapter 9", None)]
+
+    volumes = [topic(t, T("Text."), path=[v]) for v in ("Part I", "Part II") for t in ("Chapter 1: Rates", "Chapter 2: Risk")]
+    g = graph([*volumes, topic("Note", T("See Chapter 2."), path=["Part II"]), topic("End", T("See Chapter 2."))])
+    assert edges(g, "references") == {("05", "references", "04"): ["chapter 2"]} and unresolved(g) == [("06", "chapter 2", ["02", "04"])]
+
+
+def test_references_go_forward_and_back():
+    topics = [topic("One", T("Figure 2 comes later.")), topic("Two", P("Figure 2: Curve"), T("As Table 3 showed.")), topic("Three", T("Table 3: Rates"))]
+    assert edges(graph(topics), "references") == {("01", "references", "02"): ["figure 2"], ("02", "references", "03"): ["table 3"]}
+
+
 # --- concepts ----------------------------------------------------------------------------------
+
+def test_links_say_what_they_rest_on():
+    topics = [
+        topic("Duration", T("It is long.")),
+        topic("Spreads", T("Credit Spread : Extra yield."), T("Duration matters. See Section 4.1.")),
+        topic("4.1 Use", T("The credit spread is wide.")),
+    ]
+    identify([b for t in topics for b in t.blocks], "x")
+    g = graph(topics)
+    ids = [[b.source.id for b in t.blocks] for t in topics]
+    found = {(e["type"], e["dst"] == g["nodes"][0]["key"]): e for e in g["edges"] if e["type"] in ("prerequisite", "references")}
+    new = {k: {n: e.get(n) for n in ("inferred", "evidence_role", "block_id", "target_block_id")} for k, e in found.items()}
+    assert new == {
+        ("prerequisite", True): {"inferred": True, "evidence_role": "heading", "block_id": ids[1][2], "target_block_id": ids[0][0]},
+        ("prerequisite", False): {"inferred": True, "evidence_role": "definition", "block_id": ids[2][1], "target_block_id": ids[1][1]},
+        ("references", False): {"inferred": False, "evidence_role": None, "block_id": ids[1][2], "target_block_id": ids[2][0]},
+    }
+    assert {e["type"]: e["inferred"] for e in g["edges"]}["next"] is False
+    assert [d["block_id"] for c in g["concepts"] for d in c["defined_in"]] == [ids[1][1], ids[0][0]]
+
 
 @pytest.mark.parametrize("latex, text", [
     ("C P R = 1 - ( 1 - S M M ) ^ { 1 2 }", "CPR = 1 - ( 1 - SMM ) ^ { 1 2 }"),
@@ -360,7 +449,7 @@ LIKE_MARKDOWN = [
 
 def test_a_rebuilt_map_is_the_same_where_markdown_says_less(tmp_path, monkeypatch, make_legacy):
     out = scanned(tmp_path, monkeypatch, LIKE_MARKDOWN[:-1])
-    names = ("graph.json", "blocks.jsonl", "manifest.json", "01-book.md", "02-convexity.md")
+    names = ("graph.json", "concepts.jsonl", "blocks.jsonl", "manifest.json", "01-book.md", "02-convexity.md")
     before = {n: (out / n).read_bytes() for n in names}
     (out / "graph.json").unlink()
     relate_again(out, Config())
@@ -370,7 +459,7 @@ def test_a_rebuilt_map_is_the_same_where_markdown_says_less(tmp_path, monkeypatc
     relate_again(out, Config())
     records = [json.loads(line) for line in (out / "blocks.jsonl").read_text().splitlines()]
     assert {r["origin"] for r in records} == {"legacy_markdown"} and [r["kind"] for r in records].count("list") == 1
-    assert {n: (out / n).read_bytes() for n in names[3:]} == {n: before[n] for n in names[3:]}
+    assert {n: (out / n).read_bytes() for n in names[4:]} == {n: before[n] for n in names[4:]}
     pages = [t["pages"] for t in json.loads((out / "manifest.json").read_text())["topics"]]
     assert pages == [[1, 1], [2, 3]]  # nothing in these files was changed, so this still holds
 

@@ -29,6 +29,7 @@ from pathlib import Path, PurePosixPath
 
 from .quality import page_list
 from .render.blocks import BLOCKS_FILE, check_blocks, read_blocks
+from .render.concepts import CONCEPTS_FILE, check_concepts, read_concepts
 from .stages import read_json, sha256_of, write_json
 
 SCHEMA_VERSION = 2  # of an export; since 2 it always has blocks.jsonl. Raised when a field changes its meaning
@@ -102,6 +103,14 @@ class Export:
             return {r["block_id"]: r for r in read_blocks(path)} if path else {}
         except ValueError as e:
             raise PublishError(f"{e}, in {self.root}. Convert the document again to restore it.") from None
+
+    def concepts(self) -> dict[str, dict]:
+        """Concept id -> its record (see render/concepts.py). Empty if they weren't collected."""
+        path = self.path(CONCEPTS_FILE)
+        try:
+            return {r["id"]: r for r in read_concepts(path)} if path else {}
+        except ValueError as e:
+            raise PublishError(f"{e}, in {self.root}. Rebuild it with: doc2topics relate") from None
 
     def write_zip(self, target: Path) -> None:
         """What belongs to the export: no notes, stored stages, original file or other versions."""
@@ -341,6 +350,8 @@ def _problems(folder: Path, manifest: dict) -> list[str]:
         out.append(f"{MANIFEST} was changed")
     if not out and manifest["schema_version"] >= 2:
         out += check_blocks(folder, topics)
+        if not out and CONCEPTS_FILE in found:
+            out += check_concepts(folder)
     return out + (_graph_problems(read_json(folder / GRAPH), topics) if GRAPH in found else [])
 
 
@@ -349,12 +360,16 @@ def _graph_problems(graph: dict, topics: list[dict]) -> list[str]:
         nodes = {n["key"]: n["file"] for n in graph["nodes"]}
         used = {key for e in graph["edges"] for key in (e["src"], e["dst"])}
         used |= {key for c in graph["concepts"] for key in (*c["used_in"], *(d["topic"] for d in c["defined_in"]))}
-        used |= {r["topic"] for r in graph["unresolved_references"]}
+        used |= {key for r in graph["unresolved_references"] for key in (r["topic"], *r.get("candidates", ()))}
+        places = [*graph["edges"], *graph["unresolved_references"], *(d for c in graph["concepts"] for d in c["defined_in"])]
+        blocks = {p[name] for p in places for name in ("block_id", "target_block_id") if name in p}  # none in older maps
     except (KeyError, TypeError):
         return [f"{GRAPH} is unreadable"]
     if list(nodes.values()) != [t["file"] for t in topics]:
         return [f"{GRAPH} describes other topics"]
-    return [f"{GRAPH} links to a topic that doesn't exist"] if used - nodes.keys() else []
+    if used - nodes.keys():
+        return [f"{GRAPH} links to a topic that doesn't exist"]
+    return [f"{GRAPH} names a block that doesn't exist"] if blocks - {i for t in topics for i in t.get("blocks", ())} else []
 
 
 # -- stored versions

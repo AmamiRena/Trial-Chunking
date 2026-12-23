@@ -144,7 +144,7 @@ _Score = Annotated[float, Field(ge=0, le=1)]
 
 
 class ConfidenceConfig(_StrictSection):
-    """How far each kind of evidence is trusted; also picks the best of several definitions."""
+    """Weight of each kind of evidence. It ranks links and picks the best of several definitions, and is no probability."""
 
     # ways a text can define a term (0 = don't accept this kind of definition)
     formula: _Score = 0.95
@@ -159,13 +159,13 @@ class ConfidenceConfig(_StrictSection):
 
 
 class RelateConfig(_StrictSection):
-    enabled: bool = True  # write graph.json next to manifest.json
+    enabled: bool = True  # write graph.json and concepts.jsonl next to manifest.json
 
     references: bool = True  # "see Section 3.2", "Figure 4"
 
-    concepts: bool = True  # links through defined terms
+    concepts: bool = True  # collect the terms (concepts.jsonl) and link the topics that define and use them
     max_concept_edges: int = Field(6, ge=0)  # per topic, strongest first; keeps the map readable
-    max_concept_share: float = Field(0.5, gt=0, le=1)  # ignore terms found in more than this share of topics
+    max_concept_share: float = Field(0.5, gt=0, le=1)  # the map leaves out terms named in more than this share of topics
     aliases: dict[str, list[str]] = {}  # concept -> other names the text uses for it
     ignore: list[str] = []  # terms that should never become concepts
     term_model: Literal["none", "gliner2"] = "none"  # also find terms that are used but never defined (local model)

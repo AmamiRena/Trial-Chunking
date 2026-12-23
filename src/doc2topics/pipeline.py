@@ -43,6 +43,7 @@ from .publish import (
 from .quality import EARLIER_VERSION, is_preview, page_list, review
 from .relate import GRAPH_FILE, write_graph
 from .render.blocks import BLOCKS_FILE, read_topics
+from .render.concepts import CONCEPTS_FILE
 from .render.index import describe, write_manifest, write_output
 from .requirements_check import RequirementError, check_requirements
 from .run_logging import log_scope
@@ -65,6 +66,7 @@ from .stages import load_blocks as load_stored_blocks
 log = logging.getLogger(__name__)
 
 MARKDOWN_SUFFIXES = {".md", ".markdown"}
+MAP_FILES = (GRAPH_FILE, CONCEPTS_FILE)  # what the last stage adds to an export
 # applied after docling, so changing them doesn't read the PDF again; the engine settings don't affect
 # docling, and leaving them out keeps older caches valid
 _NOT_DOCLING = {"drop_picture_classes", "formula_repair", "formula_repair_model", "ocr_engine", "ocr_model"}
@@ -304,7 +306,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
         return Outcome(f"{len(manifest['topics'])} topic files, {manifest['total_tokens']} tokens")
 
     def relate(folder: Path) -> Outcome:
-        return _relate_outcome(write_graph(load_topics(latest.folder), folder, manifest, cfg, cache, embedder))
+        return _relate_outcome(write_graph(_topics_of(draft, manifest), folder, manifest, cfg, cache, embedder))
 
     def done(stage: str) -> bool:
         return list(STAGES).index(stage) >= list(STAGES).index(until)
@@ -350,8 +352,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
         if not done("render"):
             if cfg.relate.enabled:
                 on_stage(STAGES["relate"])
-                graph = store.run("relate", _relate_settings(cfg), f"{latest.digest} {src.name}", relate)
-                shutil.copy2(graph.folder / GRAPH_FILE, draft)
+                _add_map(store.run("relate", _relate_settings(cfg), _map_input(draft, manifest), relate), draft)
             else:
                 store.skip("relate", "switched off")
         if is_preview(manifest) and (current := resolve_export(out_dir)) and not is_preview(current.manifest):
@@ -370,16 +371,14 @@ def relate_again(out_dir: str | Path, cfg: Config | None = None) -> dict:
     _published(out_dir)  # before anything is created there
 
     def relate(folder: Path) -> Outcome:
-        graph.update(write_graph(topics, folder, manifest, cfg, cache, lazy_embeddings(cfg.embeddings, cache)))
+        graph.update(write_graph(_topics_of(draft, manifest), folder, manifest, cfg, cache, lazy_embeddings(cfg.embeddings, cache)))
         return _relate_outcome(graph)
 
     with log_scope(), output_lock(out_dir):
         recover_export(out_dir)
         with begin_export(out_dir) as draft:
-            manifest, topics = _copy_with_edits(out_dir, draft)
-            files = digest_of([draft / BLOCKS_FILE], draft)
-            result = StageStore(cache).run("relate", _relate_settings(cfg), f"files {files}", relate, reuse=False)
-            shutil.copy2(result.folder / GRAPH_FILE, draft)
+            manifest = _copy_with_edits(out_dir, draft)
+            _add_map(StageStore(cache).run("relate", _relate_settings(cfg), _map_input(draft, manifest), relate, reuse=False), draft)
             commit_export(out_dir, draft)
     return graph
 
@@ -390,8 +389,24 @@ def _published(out_dir: Path) -> Export:
     raise PublishError(f"{out_dir} has no manifest.json; run `doc2topics convert` first")
 
 
-def _copy_with_edits(out_dir: Path, draft: Path) -> tuple[dict, list[Topic]]:
-    """The current version without its map, with the topics as they are in the output folder now."""
+def _topics_of(draft: Path, manifest: dict) -> list[Topic]:
+    """The topics as they are published, so that a map made now and one made again later are the same, and every place in it
+    is a place in the published files."""
+    return [topic for topic, _ in read_topics(draft, manifest)]
+
+
+def _map_input(draft: Path, manifest: dict) -> str:
+    return digest(manifest["title"], manifest["source"], manifest["topics"], digest_of([draft / BLOCKS_FILE], draft))
+
+
+def _add_map(stage: StageResult, draft: Path) -> None:
+    for name in MAP_FILES:
+        if (stage.folder / name).exists():
+            shutil.copy2(stage.folder / name, draft)
+
+
+def _copy_with_edits(out_dir: Path, draft: Path) -> dict:
+    """The current version without its map, with the topics as they are in the output folder now; returns its manifest."""
     export = _published(out_dir)
     manifest = export.manifest
     manifest.setdefault("quality", {"warnings": [EARLIER_VERSION]})
@@ -399,7 +414,7 @@ def _copy_with_edits(out_dir: Path, draft: Path) -> tuple[dict, list[Topic]]:
     edited = {*changed_files(out_dir)}
     if others := edited - {e["file"] for e in entries}:
         raise OutputConflict(out_dir, dict.fromkeys(sorted(others), "changed since it was written"))
-    names = [name for name in export.files if name != GRAPH_FILE]
+    names = [name for name in export.files if name not in MAP_FILES]
     if gone := [name for name in names if not (out_dir / name).is_file()]:
         raise PublishError(f"{', '.join(gone[:5])} is missing from {out_dir}. Convert the document again to restore it.")
     for name in names:
@@ -421,7 +436,7 @@ def _copy_with_edits(out_dir: Path, draft: Path) -> tuple[dict, list[Topic]]:
         else:
             e["blocks"] = [b.source.id for b in t.blocks]  # from before blocks were recorded, there are none yet
     write_manifest(manifest, topics, places, draft)
-    return manifest, topics
+    return manifest
 
 
 def _relate_settings(cfg: Config) -> dict:

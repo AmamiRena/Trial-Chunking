@@ -2,7 +2,9 @@
 
 import hashlib
 import random
+import sys
 import unicodedata
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -292,12 +294,35 @@ def test_a_model_that_reads_less_than_expected(model, caplog, tmp_path):
     model.requests.clear()
     assert np.array_equal(embedder(tmp_path).embed_documents([long])[0], found[1]) and not model.requests
 
-    class Busy(Exception):
+
+def test_only_a_length_error_divides_a_request(model, tmp_path, caplog):
+    class Refused(Exception):
         status_code = 429
 
-    model.vector = lambda text: (_ for _ in ()).throw(Busy("Rate limit reached: maximum tokens per min"))
-    with pytest.raises(Busy):  # dividing wouldn't help
-        embedder(tmp_path).embed_documents(["a new one", "and another"])
+    tried = []
+
+    def refuse(texts, message="Rate limit reached: maximum tokens per min"):
+        tried.append(len(texts))
+        raise Refused(message)
+
+    answer, model.embed_documents = model.embed_documents, refuse
+    with pytest.raises(Refused):
+        embedder(tmp_path).embed_documents(["one", "two", "three", "four"])
+    assert tried == [4]
+
+    def only_short(texts):  # and then it is gone; what it has answered by then is stored
+        if len(texts) > 2:
+            raise ValueError("Request too large: the input must have less than 9 tokens")
+        if "four" in texts:
+            raise ConnectionError("no answer")
+        return answer(texts)
+
+    model.embed_documents = only_short
+    with pytest.raises(ConnectionError):
+        embedder(tmp_path).embed_documents(["one", "two", "three", "four"])
+    model.embed_documents = answer
+    embedder(tmp_path).embed_documents(["one", "two", "three", "four"])
+    assert model.requests == [["one", "two"], ["three", "four"]] and not caplog.records
 
 
 def test_a_local_model_says_how_much_it_reads(model, caplog):
@@ -316,6 +341,18 @@ def test_a_local_model_says_how_much_it_reads(model, caplog):
     embedder(provider="local").embed_documents(["abcdefgh " * 6, "abc"])
     assert model.requests == [["abcdefgh abcdefgh", "abcdefgh abcdefgh", "abcdefgh abcdefgh", "abc"]]  # 32 - 2 - 8 = 22 letters
     assert not caplog.records
+    for lacks in ({"tokenizer": object()}, {"max_seq_length": None}):  # some kinds of model have no such limit
+        model._client = type("Other", (Client,), lacks)(model._client)
+        embedder(provider="local").embed_documents(["abcdefgh " * 6])
+        assert model.requests[-1] == ["abcdefgh " * 6]
+
+
+def test_voyage_must_not_drop_the_end_of_a_text(monkeypatch):
+    monkeypatch.setenv("VOYAGE_API_KEY", "test-key")
+    monkeypatch.setattr("doc2topics.requirements_check.installed", lambda module: True)
+    monkeypatch.setitem(sys.modules, "langchain_voyageai", SimpleNamespace(VoyageAIEmbeddings=dict))
+    found = embeddings.make_embeddings(Config.load(None, embeddings={"provider": "voyage"}).embeddings)
+    assert found == {"model": "voyage-3", "truncation": False}
 
 
 @pytest.mark.parametrize(

@@ -242,7 +242,7 @@ async function reader(root, doc, file) {
 
   const node = doc.graph?.nodes.find((n) => n.file === entry.file);
   const links = node ? topicLinks(doc.graph, node.key, {
-    types: new Set(["prerequisite", "defined_later", "also_defines", "references", "similar", "continues"]),
+    types: new Set(["prerequisite", "defined_later", "also_defines", "mention", "references", "similar", "continues"]),
     onopen: (n) => (location.hash = href(n)),
   }) : [];
   const step = (t, label) => t ? h("a", { href: href(t) }, h("small", {}, label), t.title) : h("span", {});

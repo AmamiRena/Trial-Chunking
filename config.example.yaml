@@ -41,10 +41,10 @@ relate:                    # relationship map between topics (graph.json); rebui
   # "see Section 3.2", "Figure 4", "Eq. (5)"
   references: true
 
-  # terms one topic defines and another uses
+  # terms one topic defines and another uses; concepts.jsonl gets all of them, the map only those that link topics
   concepts: true
   max_concept_edges: 6     # per topic, strongest first
-  max_concept_share: 0.5   # ignore terms found in more than this share of topics
+  max_concept_share: 0.5   # the map leaves out terms named in more than this share of topics
   aliases: {}              # other names for a concept, e.g. {Loan-to-value ratio: [LTV]}
   ignore: []               # terms that should never be concepts, e.g. [secondary market]
   term_model: none         # none | gliner2: also link terms the text uses but never defines (local model, helps with prose)
@@ -57,7 +57,8 @@ relate:                    # relationship map between topics (graph.json); rebui
   similar_min_topics: 6    # no similar links in documents with fewer topics
   similar_piece_tokens: 300  # as embeddings.piece_tokens, when topics are compared; changing it re-embeds the document
 
-  # trust in each kind of evidence (0-1), written on the links; the best-trusted definition of a term wins
+  # weight of each kind of evidence (0-1), written on the links. It is good for ranking and no probability;
+  # the definition with the highest weight wins
   confidence:
     formula: 0.95          # CPR = 1-(1-SMM)^12       (first five: 0 = don't accept such definitions)
     heading: 0.85          # "Duration" as a heading

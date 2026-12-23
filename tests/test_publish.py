@@ -579,6 +579,7 @@ def test_relate_does_not_work_with_unusable_records(book, monkeypatch):
     commit = publish.commit_export
     with monkeypatch.context() as m:  # published by a version with a mistake in it
         m.setattr(publish, "check_blocks", lambda folder, topics: [])
+        m.setattr(publish, "check_concepts", lambda folder: [])
         m.setattr(pipeline, "commit_export", lambda out, draft: (damage(draft, "another schema"), commit(out, draft))[1])
         book.convert()
     before = book.plain()

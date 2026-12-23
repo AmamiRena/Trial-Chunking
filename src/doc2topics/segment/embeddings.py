@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 # of one request; providers allow more, but what was paid for is only stored once the answer is there
 MAX_TEXTS, MAX_TOKENS = 256, 50_000
-_TOO_LONG = re.compile(r"context.{0,20}length|max\w*.{0,30}(length|tokens|context)|too (long|many tokens)|token limit", re.I)
+_TOO_LONG = re.compile(r"context.{0,20}length|max\w*.{0,30}(length|tokens|context)|too (long|large|many tokens)|(less|fewer) than \d+ tokens|token limit", re.I)
 
 
 class EmbeddingError(RuntimeError):
@@ -51,7 +51,7 @@ def make_embeddings(cfg: EmbeddingsConfig) -> Embeddings | None:
     if cfg.provider == "voyage":
         from langchain_voyageai import VoyageAIEmbeddings  # reads VOYAGE_API_KEY
 
-        return VoyageAIEmbeddings(model=cfg.model_name)
+        return VoyageAIEmbeddings(model=cfg.model_name, truncation=False)  # an error, not a text without its end
     raise ValueError(f"Unknown embeddings provider: {cfg.provider}")
 
 
@@ -67,18 +67,25 @@ class _Model:
 
 def _load(cfg: EmbeddingsConfig) -> _Model:
     provider = make_embeddings(cfg)
-    if "text-embedding-3" in cfg.model_name or cfg.model_name.endswith("text-embedding-ada-002"):
+    if cfg.provider == "local":
+        try:
+            return _Model(provider, *_local_limit(provider._client))
+        except (AttributeError, TypeError) as e:
+            log.info("%s doesn't say how much it reads at once: %s", cfg.model_name, e)
+    elif "text-embedding-3" in cfg.model_name or cfg.model_name.endswith("text-embedding-ada-002"):
         return _Model(provider, 8191)  # their tokens are the ones that are counted everywhere here
-    network = getattr(provider, "_client", None)  # a local model tells it itself
-    if not (tokenizer := getattr(network, "tokenizer", None)) or not getattr(network, "max_seq_length", None):
-        return _Model(provider)
+    return _Model(provider)
+
+
+def _local_limit(network) -> tuple[int, Count, str | None]:
+    """How much a model of sentence-transformers reads, its own way of counting, and its revision."""
 
     def count(text: str) -> int:
-        return len(tokenizer(text, add_special_tokens=False, truncation=False, verbose=False)["input_ids"])
+        return len(network.tokenizer(text, add_special_tokens=False, truncation=False, verbose=False)["input_ids"])
 
     prompt = network.prompts.get(network.default_prompt_name) or ""
-    limit = network.max_seq_length - tokenizer.num_special_tokens_to_add() - count(prompt)
-    return _Model(provider, limit, count, getattr(network[0].auto_model.config, "_commit_hash", None))
+    limit = network.max_seq_length - network.tokenizer.num_special_tokens_to_add() - count(prompt)
+    return limit, count, getattr(network[0].auto_model.config, "_commit_hash", None)
 
 
 class LazyEmbeddings(Embeddings):
@@ -105,15 +112,15 @@ class LazyEmbeddings(Embeddings):
             sizes = [self._model.count(t) for t in missing]
             log.info("Embedding %d texts (%d tokens) with %s; %d are known", len(missing), sum(sizes), self._cfg.model_name, len(known))
             for batch in _batches(missing, sizes):
-                found = dict(zip(batch, self._ask(batch)))
-                self._cache.put(found)
-                known |= found
+                self._ask(batch)
+            known = self._cache.get(wanted)
         return [known[t] for t in texts]
 
     def embed_query(self, text: str) -> np.ndarray:
         return self.embed_documents([text])[0]
 
-    def _ask(self, texts: list[str]) -> np.ndarray:
+    def _ask(self, texts: list[str]) -> None:
+        """Get the vectors of these texts in one request, if possible, and store them."""
         divided = [self._readable(t) for t in texts]
         pieces = [p for found in divided for p in found]
         try:
@@ -124,13 +131,14 @@ class LazyEmbeddings(Embeddings):
                 raise
             if len(texts) > 1:  # it doesn't say which one
                 half = len(texts) // 2
-                return np.vstack([self._ask(texts[:half]), self._ask(texts[half:])])
+                self._ask(texts[:half])
+                return self._ask(texts[half:])
             log.warning("%s doesn't read %d tokens at once. Such texts are divided from now on. Lower embeddings.piece_tokens and "
                         "relate.similar_piece_tokens to avoid the requests that fail", self._cfg.model_name, longest)  # fmt: skip
             self._model = replace(self._model, limit=longest // 2)
             return self._ask(texts)
         rows = iter(self._checked(answer, len(pieces)))
-        return unit_rows(np.stack([sum(tokens * next(rows) for _, tokens in found) for found in divided]))
+        self._cache.put({t: unit_rows(sum(tokens * next(rows) for _, tokens in found)) for t, found in zip(texts, divided)})
 
     def _readable(self, text: str) -> list[tuple[str, int]]:
         """The text in pieces that the model reads as a whole, with their sizes. Mostly that is just one."""

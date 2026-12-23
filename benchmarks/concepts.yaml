@@ -1,0 +1,287 @@
+# Excerpts to measure how well terms, definitions and links are found; see concepts.py. All were written for this purpose.
+#
+# terms        what a careful reader would list as a technical term; other names after "=". Everything else counts as wrong
+# definitions  term: the passage that defines it, word for word
+# links        term: {in: topics that explain it, from: topics that use it in this meaning}. A link counts as right if it
+#              leads from one of the topics to one that explains the term
+
+- name: bond notes
+  style: summary sheet
+  text: |
+    # Rates and spreads
+
+    ## 1.1 Duration
+
+    Measures of interest rate risk:
+
+    - Macaulay duration: Weighted average time until the cash flows of a bond arrive.
+    - Modified duration = Macaulay duration / (1 + yield)
+    - Money duration: Modified duration times the value of the position.
+    - Rising yields shorten all of them.
+
+    ## 1.2 Credit spread
+
+    The credit spread is the difference between the yield of a risky bond and that of a government bond with the same maturity. It widens in recessions.
+
+    - Option-adjusted spread (OAS): What is left of the spread once the value of embedded options is removed.
+    - Drivers: rating, sector, liquidity
+
+    ## 1.3 Hedging a position
+
+    Dealers sell futures until the money duration of the hedge matches that of the book. A book that is hedged in this way still loses when the credit spread widens.
+
+    ## 1.4 Key points
+
+    - Compare callable bonds by their OAS, never by yield
+    - Reasons to call: lower rates, weaker covenants
+    - A long modified duration hurts most when rates are low
+  terms: [duration, interest rate risk, Macaulay duration, modified duration, money duration, credit spread, option-adjusted spread = OAS, embedded option, callable bond, government bond, rates and spreads]
+  definitions:
+    Macaulay duration: "Macaulay duration: Weighted average time until the cash flows of a bond arrive."
+    modified duration: "Modified duration = Macaulay duration / (1 + yield)"
+    money duration: "Money duration: Modified duration times the value of the position."
+    credit spread: "The credit spread is the difference between the yield of a risky bond and that of a government bond with the same maturity."
+    option-adjusted spread: "Option-adjusted spread (OAS): What is left of the spread once the value of embedded options is removed."
+  links:
+    Macaulay duration: {in: [1.1 Duration], from: []}
+    modified duration: {in: [1.1 Duration], from: [1.4 Key points]}
+    money duration: {in: [1.1 Duration], from: [1.3 Hedging a position]}
+    credit spread: {in: [1.2 Credit spread], from: [1.3 Hedging a position]}
+    option-adjusted spread: {in: [1.2 Credit spread], from: [1.4 Key points]}
+
+- name: congestion control
+  style: textbook prose
+  text: |
+    # Congestion control
+
+    ## Why networks need it
+
+    When more packets arrive than a link can carry, the router in front of it has to queue them. Congestion is a state in which the load exceeds what some link on the path can carry. A queue that keeps growing is a first sign of it.
+
+    ## The window
+
+    A sender does not know the capacity of the path, so it has to probe. The congestion window is the number of bytes that may be on their way without an acknowledgement. Slow start refers to the phase in which this window doubles with every round trip.
+
+    ## Signals from the path
+
+    Packet loss tells the sender to slow down. The round-trip time (RTT) is measured with every acknowledgement. Bandwidth-delay product = bandwidth x RTT, which says how much data fits on the path.
+
+    ## Fairness
+
+    Two flows that share a link should get the same rate. Short flows suffer most, because they often end while they are still in slow start. A flow with a small RTT also grows its congestion window faster than others, and packet loss does not hit all flows alike.
+  terms: [congestion control, congestion, congestion window, slow start, packet loss, round-trip time = RTT, bandwidth-delay product, fairness, acknowledgement]
+  definitions:
+    congestion: "Congestion is a state in which the load exceeds what some link on the path can carry."
+    congestion window: "The congestion window is the number of bytes that may be on their way without an acknowledgement."
+    slow start: "Slow start refers to the phase in which this window doubles with every round trip."
+    round-trip time: "round-trip time (RTT)"
+    bandwidth-delay product: "Bandwidth-delay product = bandwidth x RTT, which says how much data fits on the path."
+  links:
+    congestion: {in: [Why networks need it], from: []}
+    congestion window: {in: [The window], from: [Fairness]}
+    slow start: {in: [The window], from: [Fairness]}
+    round-trip time: {in: [Signals from the path], from: [Fairness]}
+    packet loss: {in: [Signals from the path], from: [Fairness]}
+
+- name: young companies
+  style: prose without definitions
+  text: |
+    # Valuing young companies
+
+    ## What history does not tell
+
+    Young companies have few customers and short records. Analysts extrapolate revenue growth from a handful of quarters, although growth rarely survives scale. The free cash flow is negative for years, and that alone says little about the business.
+
+    ## Estimating the terminal value
+
+    Most of what a young company is worth sits in its terminal value. Two inputs decide it: how fast the company can grow forever and how much it must reinvest to do so. Small changes in the stable growth rate move the terminal value by a third, which is why it deserves more time than the forecast of next year.
+
+    ## Choosing a discount rate
+
+    Comparable firms help to estimate the cost of capital, but few of them are listed. The cost of capital should fall as the company matures. A cost of capital that stays at the level of a start-up punishes the terminal value twice.
+
+    ## The risk of failure
+
+    A discount rate cannot capture that a company may cease to exist. It is cleaner to value the going concern and to weigh it with the probability of failure. In distress the free cash flow stops long before the terminal value is reached, and creditors take what is left.
+  terms: [revenue growth, free cash flow, terminal value, stable growth rate, discount rate, cost of capital, going concern, probability of failure, comparable firm, young company, risk of failure]
+  definitions: {}
+  links:
+    terminal value: {in: [Estimating the terminal value], from: [Choosing a discount rate, The risk of failure]}
+    discount rate: {in: [Choosing a discount rate], from: [The risk of failure]}
+    cost of capital: {in: [Choosing a discount rate], from: []}
+    probability of failure: {in: [The risk of failure], from: []}
+
+- name: sourdough
+  style: how-to, another subject
+  text: |
+    # Sourdough at home
+
+    ## The starter
+
+    A starter is a culture of wild yeast and bacteria. Feed it with equal weights of flour and water, and use it when it has doubled.
+
+    Tip: Mark the glass with a rubber band.
+
+    ## Mixing
+
+    Hydration = weight of water / weight of flour. Beginners should stay below 70 %. Autolyse is a rest of flour and water before the salt goes in, and it makes the dough easier to stretch.
+
+    ## Bulk fermentation
+
+    Leave the dough at 25 °C until it has grown by half. Stretch and fold: Lift one side of the dough, pull it up and lay it over the other side. A dough of high hydration needs four rounds.
+
+    ## Baking
+
+    Scoring the loaf is a matter of taste, steam is not. Bake in a closed pot for 20 minutes, then remove the lid. A loaf that spreads instead of rising had too long a bulk fermentation or a tired starter.
+  terms: [starter, wild yeast, hydration, autolyse, bulk fermentation, stretch and fold, scoring, mixing, baking, sourdough]
+  definitions:
+    starter: "A starter is a culture of wild yeast and bacteria."
+    hydration: "Hydration = weight of water / weight of flour."
+    autolyse: "Autolyse is a rest of flour and water before the salt goes in, and it makes the dough easier to stretch."
+    stretch and fold: "Stretch and fold: Lift one side of the dough, pull it up and lay it over the other side."
+  links:
+    starter: {in: [The starter], from: [Baking]}
+    hydration: {in: [Mixing], from: [Bulk fermentation]}
+    bulk fermentation: {in: [Bulk fermentation], from: [Baking]}
+
+- name: prepayment formulas
+  style: formulas
+  text: |
+    # Mortgage pools
+
+    ## Prepayment speed
+
+    Borrowers may repay early. The part of the pool that is repaid within a month is called the single monthly mortality (SMM).
+
+    $$ S M M = \frac{\text{Prepayments During the Month}}{\text{Beginning Loan Balance}} $$
+
+    A year has twelve chances to repay:
+
+    $$ C P R = 1 - (1 - S M M)^{12} $$
+
+    CPR stands for the conditional prepayment rate.
+
+    ## Price of a pool
+
+    $$ P = \sum_{t=1}^{n} \frac{C_t}{(1 + y)^t} $$
+
+    where $P$ is the price and $C_t$ the cash flow, which depends on the CPR.
+
+    ## Loss severity
+
+    $$ \text{Loss Severity} = 1 - \text{Recovery Rate} $$
+
+    Recovery Rate: Share of the loan that a sale of the house brings in, after costs.
+
+    ## Probability of loss
+
+    $$ P = \frac{D}{N} $$
+
+    A pool with a low CPR lives longer, so more borrowers can default. Expected loss multiplies this probability with the loss severity.
+  terms: [prepayment speed, single monthly mortality = SMM, conditional prepayment rate = CPR, beginning loan balance, loss severity, recovery rate, expected loss, probability of loss, mortgage pool]
+  definitions:
+    single monthly mortality: "$$\nS M M = \\frac{\\text{Prepayments During the Month}}{\\text{Beginning Loan Balance}}\n$$"
+    conditional prepayment rate: "$$\nC P R = 1 - (1 - S M M)^{12}\n$$"
+    loss severity: "$$\n\\text{Loss Severity} = 1 - \\text{Recovery Rate}\n$$"
+    recovery rate: "Recovery Rate: Share of the loan that a sale of the house brings in, after costs."
+  links:
+    single monthly mortality: {in: [Prepayment speed], from: []}
+    conditional prepayment rate: {in: [Prepayment speed], from: [Price of a pool, Probability of loss]}
+    loss severity: {in: [Loss severity], from: [Probability of loss]}
+
+- name: annual report
+  style: one short form with two meanings
+  text: |
+    # Annual report
+
+    ## 1 Securities
+
+    ### 1.1 Structured products
+
+    The bank holds a collateralized debt obligation (CDO) from before the crisis. A CDO pools loans and sells them in slices of different risk.
+
+    ### 1.2 Valuation
+
+    Prices of a CDO are model prices. They are checked twice a year.
+
+    ## 2 Organisation
+
+    ### 2.1 Data office
+
+    The chief data officer (CDO) joined in May. Data lineage: The path of a figure from its source to the report.
+
+    ### 2.2 Projects
+
+    The CDO started three projects. The first records the data lineage of all risk reports, the second replaces two warehouses.
+
+    ## 3 Outlook
+
+    Costs will fall. The board expects that the CDO reaches its targets next year.
+  terms: [structured product, collateralized debt obligation = CDO, chief data officer = CDO, data lineage, data office, risk report, model price]
+  definitions:
+    collateralized debt obligation: "collateralized debt obligation (CDO)"
+    chief data officer: "chief data officer (CDO)"
+    data lineage: "Data lineage: The path of a figure from its source to the report."
+  links:
+    collateralized debt obligation: {in: [1.1 Structured products], from: [1.2 Valuation]}
+    chief data officer: {in: [2.1 Data office], from: [2.2 Projects, 3 Outlook]}
+    data lineage: {in: [2.1 Data office], from: [2.2 Projects]}
+
+- name: interview guide
+  style: advice with sentences that look like definitions
+  text: |
+    # Getting through the interview
+
+    ## Before the day
+
+    Reading the job description twice is a good start. Prepare three stories about your work. Your main goal: show how you think, not what you know.
+
+    ## The first minutes
+
+    Asking a question about the team is a safe way to open. The STAR method refers to an order for telling a story: situation, task, action, result. Interviewers know it well, so do not name it.
+
+    ## Case questions
+
+    A case question is a short business problem that you solve aloud. Clarify the goal: which number should move? State your assumptions. A market sizing question asks for a rough count, such as the number of pianos in a city.
+
+    ## Afterwards
+
+    Thanking everyone is a habit that costs little. If a case question went wrong, say in one line what you would do today. Stories in the STAR method are also useful for the written follow-up.
+  terms: [STAR method, case question, market sizing question, job description, written follow-up]
+  definitions:
+    STAR method: "The STAR method refers to an order for telling a story: situation, task, action, result."
+    case question: "A case question is a short business problem that you solve aloud."
+    market sizing question: "A market sizing question asks for a rough count, such as the number of pianos in a city."
+  links:
+    STAR method: {in: [The first minutes], from: [Afterwards]}
+    case question: {in: [Case questions], from: [Afterwards]}
+
+- name: photosynthesis
+  style: textbook prose, another subject
+  text: |
+    # Photosynthesis
+
+    ## Light reactions
+
+    Chlorophyll absorbs light and passes the energy on. The light reactions take place in the thylakoid membrane and split water. Oxygen is a by-product of this step. Their real products are adenosine triphosphate (ATP) and NADPH.
+
+    ## Calvin cycle
+
+    The Calvin cycle is a chain of reactions that builds sugar from carbon dioxide. Rubisco is the enzyme that binds the gas. The cycle consumes the ATP of the light reactions.
+
+    ## Limits
+
+    Light saturation is defined as the point beyond which more light no longer speeds up photosynthesis. In heat Rubisco binds oxygen instead, a loss that is known as photorespiration. Some plants avoid photorespiration by storing carbon dioxide at night.
+  terms: [photosynthesis, chlorophyll, light reactions, thylakoid membrane, adenosine triphosphate = ATP, NADPH, Calvin cycle, Rubisco, light saturation, photorespiration, carbon dioxide]
+  definitions:
+    adenosine triphosphate: "adenosine triphosphate (ATP)"
+    Calvin cycle: "The Calvin cycle is a chain of reactions that builds sugar from carbon dioxide."
+    Rubisco: "Rubisco is the enzyme that binds the gas."
+    light saturation: "Light saturation is defined as the point beyond which more light no longer speeds up photosynthesis."
+    photorespiration: "a loss that is known as photorespiration"
+  links:
+    light reactions: {in: [Light reactions], from: [Calvin cycle]}
+    adenosine triphosphate: {in: [Light reactions], from: [Calvin cycle]}
+    Calvin cycle: {in: [Calvin cycle], from: []}
+    Rubisco: {in: [Calvin cycle], from: [Limits]}
+    photorespiration: {in: [Limits], from: []}

@@ -176,7 +176,7 @@ def test_convert_read_map_download_delete(client, ws):
     assert "<h1>Lesson 1</h1>" in topic["html"] and topic["markdown"].startswith("---")
     (ws.library.dir / "my-book" / "01-my-notes.md").write_text("mine")
     with zipfile.ZipFile(io.BytesIO(client.get("/api/documents/my-book/download").content)) as z:
-        assert set(z.namelist()) == {"00_index.md", "blocks.jsonl", "graph.json", "manifest.json", *(t["file"] for t in doc["topic_list"])}
+        assert set(z.namelist()) == {"00_index.md", "blocks.jsonl", "concepts.jsonl", "graph.json", "manifest.json", *(t["file"] for t in doc["topic_list"])}
     assert client.post("/api/documents/my-book/relate").status_code == 202
     assert wait(client, "my-book")["job"]["status"] == "done"
     assert client.delete("/api/documents/my-book").status_code == 204

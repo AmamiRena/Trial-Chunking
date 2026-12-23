@@ -13,13 +13,15 @@ from doc2topics.cli import app
 from doc2topics.config import Config, RelateConfig
 from doc2topics.pipeline import convert
 from doc2topics.relate import build_graph, terms
+from doc2topics.relate.inventory import collect_inventory
 from doc2topics.relate.terms import tagged_terms
 from doc2topics.requirements_check import RequirementError
 
 
 def tagged_graph(topics, tags, **cfg):
     entries = [{"id": f"{n:02}", "title": t.title, "path": t.path, "file": f"{n:02}.md"} for n, t in enumerate(topics, 1)]
-    return build_graph(topics, {"title": "D", "source": "d.md", "topics": entries}, RelateConfig(**cfg), None, tags)
+    cfg = RelateConfig(**cfg)
+    return build_graph(topics, {"title": "D", "source": "d.md", "topics": entries}, cfg, inventory=collect_inventory(topics, cfg, tags))
 
 
 INTRO = topic("Opening", T("The terminal value matters here."))
@@ -54,6 +56,19 @@ def test_rare_single_word_and_missing_phrases_are_ignored(tags):
     assert not tagged_graph([INTRO, HOME, LATER], tags)["concepts"]
 
 
+@pytest.mark.parametrize("tags, found", [
+    ([" terminal  value", "(Terminal value),", "terminal\nvalue"], True),  # as they come from the model
+    (["", "  ", "...", "\\", "$", "42", "(terminal"] * 3, False),
+    (["terminal value"] * 2 + [""] * 5, False),
+])
+def test_odd_answers_of_the_model(tags, found):
+    inventory = {c.id: c for c in collect_inventory([INTRO, HOME, LATER], RelateConfig(), tags)}
+    assert inventory.keys() - {"opening", "estimating-terminal-value", "closing"} == ({"terminal-value"} if found else set())
+    if found:
+        assert [(o.line.topic, o.role, o.surface) for o in inventory["terminal-value"].occurrences] == [
+            (0, "mention", "terminal value"), (2, "mention", "terminal value")]
+
+
 def test_settings_still_apply_to_tagged_terms():
     topics = [INTRO, HOME, LATER]
     assert not tagged_graph(topics, TAGS, ignore=["terminal value"])["concepts"]
@@ -67,6 +82,15 @@ def test_a_definition_beats_the_model_and_keeps_its_place():
     g = tagged_graph([HOME, spread, use], [*TAGS, *["credit spread"] * 9], max_concept_edges=1)
     (link,) = [e for e in g["edges"] if e["type"] == "prerequisite"]
     assert link["via"] == ["credit-spread"] and link["method"] == "concept" and link["confidence"] == 0.8
+
+
+def test_a_link_rests_on_one_kind_of_evidence():
+    home = topic("Estimating terminal value", T("Analysts disagree."), T("- Credit spread : Extra yield over the benchmark."))
+    g = tagged_graph([home, topic("Use", T("The credit spread drives terminal value."))], TAGS)
+    links = [e for e in g["edges"] if e["type"] == "prerequisite"]
+    assert [(e["method"], e["evidence_role"], e["confidence"], e["via"]) for e in links] == [
+        ("concept", "definition", 0.8, ["credit-spread"]), ("term_model", "mention", 0.4, ["terminal-value"]),
+    ]  # fmt: skip
 
 
 # -- cache
@@ -110,6 +134,12 @@ def test_finished_passages_survive_an_interruption(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         tagged_terms(topics, tmp_path / "t.json", make)
     assert len(json.loads((tmp_path / "t.json").read_text())["passages"]) == 2
+    calls = []
+    tagged_terms(topics, tmp_path / "t.json", fake_tagger(calls))
+    assert calls == ["load", *(f"passage number {n}" for n in (2, 3, 4))]  # only what was not stored
+    calls.clear()
+    tagged_terms(topics, tmp_path / "t.json", fake_tagger(calls))
+    assert not calls
 
 
 def test_long_passages_are_read_in_pieces(tmp_path):

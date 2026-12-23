@@ -1,24 +1,14 @@
-"""Find the terms each topic defines and uses, and turn "uses what another topic defines" into edges.
+"""What counts as a term, and which wordings define one.
 
-Everything here is deterministic text matching, tuned for precision: a term counts as a concept only
-when some topic visibly defines it (formula left-hand side, "Term : meaning", heading, "X is defined
-as ...", "Long Form (LF)"). `relate.confidence` ranks these methods; it is not a probability.
-
-With `relate.term_model`, phrases tagged by a model (terms.py) can become concepts too, if one topic
-clearly deals with them. Their method is `mention`.
+Everything here is deterministic text matching, tuned for precision. A wording defines a term if it is the left side of a
+formula, "Term : meaning", a heading, "X is defined as ..." or "Long Form (LF)". Matching often needs a tidied text: without
+bullets, and with a formula as words. ``Text`` still knows where each of its characters came from.
 """
 
 from __future__ import annotations
 
-import math
 import re
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field
-
-from ..config import RelateConfig
-from ..ir import Topic
-from ..render.markdown import slugify
-from .links import Edge, snippet
+from collections.abc import Callable, Iterable, Sequence
 
 # Words that never make a concept on their own (headings such as "Introduction", "Loan Terms and Types").
 _GENERIC = set(
@@ -46,18 +36,69 @@ _BAD_START = set(
 _SECTION_WORDS = {"term", "type", "feature", "factor", "overview", "tool", "process", "example"}
 _LINKERS = {"of", "the", "and", "to", "in", "for", "on", "a", "an"}
 
-_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*")
-_ABBR = re.compile(r"[A-Z][A-Za-z]{0,6}[A-Z][a-z]?|[A-Z]{2,8}")
-_BULLET = re.compile(r"^\s*(?:[-*+•]\s+|\d+[.)]\s+|o\s+)+")
+WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+_COMMAND = re.compile(r"\\(?:begin|end)\s*\{[^{}]*\}|\\[A-Za-z]+")
+ABBR = re.compile(r"[A-Z][A-Za-z]{0,6}[A-Z][a-z]?|[A-Z]{2,8}")
+BULLET = re.compile(r"^\s*(?:[-*+•]\s+|\d+[.)]\s+|o\s+)+")
+PAREN = re.compile(r"\(([^()]{2,60})\)")
 _TERM = r"[A-Z][A-Za-z'’-]*(?:[ -][A-Za-z][A-Za-z-]*){0,5}"
-_LABEL = re.compile(rf"^(?:\*\*)?(?P<term>{_TERM})(?:\s*\((?P<paren>[^)]{{2,60}})\))?\s*(?:\*\*)?\s*:\s*(?:\*\*)?\s*[^\s*]")
-_RUN_IN = re.compile(rf"^\*\*(?P<term>{_TERM})(?:\s*\([^)]*\))?\s*:\s*\*\*\s*$")  # "**PSA Model:**" above a list
-_PROSE = re.compile(
+LABEL = re.compile(rf"^(?:\*\*)?(?P<term>{_TERM})(?:\s*\((?P<paren>[^)]{{2,60}})\))?\s*(?:\*\*)?\s*:\s*(?:\*\*)?\s*[^\s*]")
+RUN_IN = re.compile(rf"^\*\*(?P<term>{_TERM})(?:\s*\([^)]*\))?\s*:\s*\*\*\s*$")  # "**PSA Model:**" above a list
+PROSE = re.compile(
     r"(?:^|(?<=[.!?]\s))(?:(?:An?|The|the)\s+)?(?P<term>[A-Za-z][A-Za-z-]*(?:\s[A-Za-z][A-Za-z-]*){0,4}?)\s+"
     r"(?P<verb>(?:is|are)\s+defined\s+as|refers?\s+to|measures?|(?:is|are)\s+(?:an?|the)\b)",
     re.M,
 )
-_PAREN = re.compile(r"\(([^()]{2,60})\)")
+SENTENCE_END = re.compile(r"[.!?][\"'”’)]*(?=\s+[\"'“‘(]?[A-Z0-9]|\s*$)")
+
+_GREEK = (
+    "alpha beta gamma delta epsilon varepsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau phi varphi chi psi omega "
+    "Gamma Delta Theta Lambda Xi Pi Sigma Phi Psi Omega"
+).replace(" ", "|")
+SYMBOL = re.compile(rf"(?<![A-Za-z\\])(?:\\(?:{_GREEK})|[A-Za-z])(?:\s*_\s*(?:\{{[^{{}}]{{1,20}}\}}|[A-Za-z0-9]))?(?![A-Za-z])")
+
+
+class Text(str):
+    """Words that know where they stand: ``at`` has the position of each character in the text they were taken from."""
+
+    at: Sequence[int]
+
+    def __new__(cls, words: str, at: Sequence[int] | None = None) -> Text:
+        text = super().__new__(cls, words)
+        text.at = range(len(words)) if at is None else at
+        return text
+
+    def __getitem__(self, key):
+        found = super().__getitem__(key)
+        return Text(found, self.at[key]) if isinstance(key, slice) else found
+
+    def strip(self, chars: str | None = None) -> Text:
+        start = len(self) - len(self.lstrip(chars))
+        return self[start : len(self.rstrip(chars))] if start < len(self) else self[:0]
+
+    def sub(self, pattern: re.Pattern, parts: Callable[[re.Match], Iterable[str]] = lambda m: ()) -> Text:
+        """As re.sub. Pieces of this text that are put in again keep their place."""
+        out, end = [], 0
+        for m in pattern.finditer(self):
+            here = self.at[min(m.start(), len(self) - 1)] if self else 0
+            out += [self[end : m.start()], *(p if isinstance(p, Text) else Text(p, [here] * len(p)) for p in parts(m))]
+            end = m.end()
+        return _joined([*out, self[end:]])
+
+    @property
+    def place(self) -> tuple[int, int]:
+        """From where to where it goes in the text it was taken from."""
+        return self.at[0], self.at[-1] + 1
+
+
+def _joined(texts: list[Text]) -> Text:
+    return Text("".join(texts), [i for t in texts for i in t.at])
+
+
+def words_in(text: str) -> list[re.Match]:
+    """The words of a text, without LaTeX commands: "\\begin{array}" doesn't name an array."""
+    commands = [m.span() for m in _COMMAND.finditer(text)] if "\\" in text else []
+    return [m for m in WORD.finditer(text) if not any(a < m.start() < b for a, b in commands)]
 
 
 def stem(word: str) -> str:
@@ -68,24 +109,38 @@ def stem(word: str) -> str:
 
 
 def stems(text: str) -> tuple[str, ...]:
-    return tuple(stem(w) for w in _WORD.findall(text))
+    return tuple(stem(w) for w in WORD.findall(text))
 
 
-def normalize_formula(latex: str) -> str:
+_SPELLED = re.compile(r"\\(?:text|mathrm|textrm|textbf|operatorname|mathit)\s*\{([^{}]*)\}")
+_WIDE = re.compile(r"\\[,;:! ~]|\\q?quad\b|~")  # outside \text{}, real spaces are written like this
+_LETTERS = re.compile(r"(?<![A-Za-z\\])[A-Za-z](?: [A-Za-z](?![A-Za-z]))+")
+_NEXT_WORD = re.compile(r"(?<=[a-z])(?=[A-Z][a-z])")
+_BLANKS = re.compile(r"[ \t]+")
+
+
+def normalize_formula(latex: str) -> Text:
     """LaTeX -> matchable words: "C P R" -> "CPR", "N e t \\, P r o c e e d s" -> "Net Proceeds"."""
-    s = re.sub(r"\\(?:text|mathrm|textrm|textbf|operatorname|mathit)\s*\{([^{}]*)\}", lambda m: f" \x00{m[1]}\x00 ", latex)
-    parts = s.split("\x00")
-    for k in range(0, len(parts), 2):  # outside \text{}: real spaces are written "\," or "\ "
-        p = re.sub(r"\\[,;:! ~]|\\q?quad\b|~", " \x01 ", parts[k])
-        p = re.sub(r"(?<![A-Za-z\\])([A-Za-z])((?: [A-Za-z](?![A-Za-z]))+)", lambda m: m[1] + m[2].replace(" ", ""), p)
-        parts[k] = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", p.replace("\x01", " "))
-    return re.sub(r"[ \t]+", " ", " ".join(parts)).strip()
+
+    def words(text: Text) -> Text:
+        text = text.sub(_WIDE, lambda m: [" \x01 "])
+        text = text.sub(_LETTERS, lambda m: [text[i : i + 1] for i in range(m.start(), m.end(), 2)])
+        return text.sub(re.compile("\x01"), lambda m: [" "]).sub(_NEXT_WORD, lambda m: [" "])
+
+    latex = latex if isinstance(latex, Text) else Text(latex)
+    parts, end = [], 0
+    for m in _SPELLED.finditer(latex):
+        parts += [words(latex[end : m.start()]), latex[slice(*m.span(1))]]
+        end = m.end()
+    parts.append(words(latex[end:]))
+    spaced = [piece for p in parts for piece in (p, Text(" ", [p.at[-1] if p else 0]))]
+    return _joined(spaced).sub(_BLANKS, lambda m: [" "]).strip()
 
 
 def expand_abbreviation(abbr: str, before: str) -> str | None:
     """Long form whose initials spell `abbr`, ending where `before` ends ("... Net Present Value" + NPV)."""
     letters = abbr.rstrip("s").lower()
-    words = list(_WORD.finditer(before[-120:]))
+    words = list(WORD.finditer(before[-120:]))
     if words and before[-120:][words[-1].end():].strip(" *-"):
         return None  # punctuation between the long form and the parenthesis
     k = len(letters)
@@ -101,26 +156,8 @@ def expand_abbreviation(abbr: str, before: str) -> str | None:
     return None
 
 
-@dataclass
-class Concept:
-    id: str
-    label: str
-    confidence: dict[str, float]  # per definition method, from the config
-    surfaces: set[tuple[str, ...]] = field(default_factory=set)  # stemmed word sequences
-    abbreviations: set[str] = field(default_factory=set)  # matched case-sensitively
-    aliases: set[str] = field(default_factory=set)
-    defined: dict[int, tuple[str, str]] = field(default_factory=dict)  # topic -> (method, evidence)
-    used: dict[int, str] = field(default_factory=dict)  # topic -> evidence (first mention)
-    depends_on: set[str] = field(default_factory=set)  # concepts on the right-hand side of its formula
-
-    def define(self, topic: int, method: str, evidence: str) -> None:
-        old = self.defined.get(topic)
-        if self.confidence[method] > (self.confidence[old[0]] if old else 0):
-            self.defined[topic] = (method, " ".join(evidence.split())[:200])
-
-
 def is_term(text: str, *, allow_single: bool) -> bool:
-    words = [w.lower() for w in _WORD.findall(text)]
+    words = [w.lower() for w in WORD.findall(text)]
     if not words or len(words) > 6 or "'" in text or "’" in text:
         return False
     if set(text.lower().split()) & _CLAUSE:  # whole tokens: "interest-only" is fine, "only" isn't
@@ -129,271 +166,48 @@ def is_term(text: str, *, allow_single: bool) -> bool:
         return False
     if all(stem(w) in _GENERIC or w in _GENERIC or w in _LINKERS for w in words):
         return False
-    return len(words) > 1 or (allow_single and len(words[0]) > 3) or bool(_ABBR.fullmatch(text.strip()))
+    return len(words) > 1 or (allow_single and len(words[0]) > 3) or bool(ABBR.fullmatch(text.strip()))
 
 
-def _heading_terms(text: str) -> list[str]:
-    text = re.sub(r"^\s*(?:(?:chapter|part|section)\s+)?\d+(?:\.\d+)*[.):]?\s+", "", text, flags=re.I)
-    text = re.sub(r"^(?:the|an?)\s+", "", _PAREN.sub("", text).strip(" *"), flags=re.I)
+_NUMBERING = re.compile(r"^\s*(?:(?:chapter|part|section)\s+)?\d+(?:\.\d+)*[.):]?\s+", re.I)
+_ARTICLE = re.compile(r"^(?:the|an?)\s+", re.I)
+_AND = re.compile(r"\s+(?:and|&)\s+")
+
+
+def heading_terms(text: Text) -> list[Text]:
+    text = text.sub(_NUMBERING).sub(PAREN).strip(" *").sub(_ARTICLE)
     if re.search(r"[?:;,/]|\bvs\b", text):
         return []
-    sides = re.split(r"\s+(?:and|&)\s+", text)
-    if len(sides) == 2:  # "Duration and Convexity" names two terms; "Call and Refunding Provisions" names neither
-        return sides if len(sides[0].split()) == len(sides[1].split()) else []
-    return [text]
+    links = list(_AND.finditer(text))
+    if len(links) != 1:
+        return [text]
+    sides = [text[: links[0].start()], text[links[0].end() :]]
+    # "Duration and Convexity" names two terms; "Call and Refunding Provisions" names neither
+    return sides if len(sides[0].split()) == len(sides[1].split()) else []
 
 
-def _lhs(text: str) -> tuple[str, str] | None:
+_PERCENT = re.compile(r"\(\s*\\?%\s*\)")
+
+
+def left_side(line: Text) -> tuple[Text, Text] | None:
     """("Credit Spread", "Bond Yield - Benchmark Rate") for a "Name = expression" line."""
-    left, eq, right = text.partition("=")
-    left = re.sub(r"\(\s*\\?%\s*\)", "", left).strip(" $!\"'&*\n")
-    if not eq or not re.fullmatch(r"[A-Za-z][A-Za-z .-]*", left):
+    at = line.find("=")
+    name = line[: max(at, 0)].sub(_PERCENT).strip(" $!\"'&*\n")
+    if at < 0 or not re.fullmatch(r"[A-Za-z][A-Za-z .-]*", name):
         return None
-    words = _WORD.findall(left)
+    words = WORD.findall(name)
     if len(words) == 1:
-        return (left, right) if _ABBR.fullmatch(words[0]) else None  # "P = ..." is a local symbol
+        return (name, line[at + 1 :]) if ABBR.fullmatch(words[0]) else None  # "P = ..." is a symbol
     titled = all(w[0].isupper() or w in _LINKERS for w in words)
-    return (left, right) if titled else None  # "Higher speed = faster prepayment" is prose
+    return (name, line[at + 1 :]) if titled else None  # "Higher speed = faster prepayment" is prose
 
 
-class _Registry:
-    def __init__(self, cfg: RelateConfig):
-        self.confidence = cfg.confidence.model_dump()
-        self.concepts: list[Concept] = []
-        self.by_surface: dict[tuple[str, ...], Concept] = {}
-        self.by_abbr: dict[str, Concept] = {}
-        self.ignored = {stems(t) for t in cfg.ignore}
-        for label, aliases in cfg.aliases.items():
-            concept = self.get(label)
-            for alias in aliases if concept else []:
-                self.alias(concept, alias)
-
-    def get(self, term: str) -> Concept | None:
-        term = " ".join(term.split()).strip(" .*-")
-        key = stems(term)
-        if not key or key in self.ignored:
-            return None
-        abbr = term[:-1] if term.endswith("s") and _ABBR.fullmatch(term[:-1]) else term
-        is_abbr = bool(_ABBR.fullmatch(abbr))
-        concept = self.by_abbr.get(abbr) if is_abbr else self.by_surface.get(key)
-        if concept is None:
-            concept = Concept(id=slugify(term), label=term, confidence=self.confidence)
-            self.concepts.append(concept)
-            self.alias(concept, abbr if is_abbr else term)
-        return concept
-
-    def alias(self, concept: Concept, term: str) -> None:
-        if _ABBR.fullmatch(term):
-            if self.by_abbr.setdefault(term, concept) is concept:
-                concept.abbreviations.add(term)
-                concept.aliases.add(term)
-        elif self.by_surface.setdefault(stems(term), concept) is concept:
-            concept.surfaces.add(stems(term))
-            concept.aliases.add(term)
+def left_symbol(line: Text) -> Text | None:
+    """"P" for "P = ..." and "r_f" for "r_{f} = ...": a letter that stands for something."""
+    at = line.find("=")
+    name = line[: max(at, 0)].strip(" $&*\n")
+    return name if SYMBOL.fullmatch(name) else None
 
 
-def _lines(topic: Topic, headings: set[str]):
-    """(kind, cleaned line) for prose, with bullets removed and formulas normalized."""
-    for b in topic.blocks:
-        if b.kind == "text" and b.md.strip() in headings:
-            continue  # running page header: repeats a heading, often the *next* section's
-        if b.kind == "formula":
-            yield "formula", normalize_formula(b.md.strip().strip("$"))
-        elif b.kind in ("text", "list", "heading"):
-            for line in b.md.splitlines():
-                yield b.kind, _BULLET.sub("", line)
-        elif b.kind == "table":
-            yield "table", b.md.replace("|", " | ")
-        elif b.kind == "picture" and b.caption:
-            yield "picture", b.caption
-
-
-def _collect_abbreviations(lines: list[list[tuple[str, str]]], reg: _Registry) -> None:
-    """Register every "Long Form (LF)" / "LF (Long Form)" first, so later stages see one concept."""
-    for i, topic_lines in enumerate(lines):
-        for kind, line in topic_lines:
-            if kind == "formula":
-                continue
-            for m in _PAREN.finditer(line):
-                inner, before = m[1].strip(), line[: m.start()]
-                abbr = inner[:-1] if inner.endswith("s") else inner
-                long = None
-                if _ABBR.fullmatch(abbr):
-                    long = expand_abbreviation(abbr, before)
-                elif (w := re.search(r"([A-Za-z]+)\s*$", before)) and _ABBR.fullmatch(w[1]):
-                    abbr = w[1]
-                    long = inner if expand_abbreviation(abbr, inner) == inner else None
-                if long and (concept := reg.get(long)):
-                    reg.alias(concept, abbr)
-                    concept.define(i, "abbreviation", snippet(line, *m.span()))
-
-
-def _collect_definitions(lines: list[list[tuple[str, str]]], reg: _Registry) -> list[tuple[Concept, str]]:
-    """Register definitions; returns (concept, right-hand side) for every formula that names its result."""
-    formulas = []
-
-    def define(term: str, i: int, method: str, evidence: str) -> Concept | None:
-        concept = reg.get(term)
-        if concept:
-            concept.define(i, method, evidence)
-        return concept
-
-    for i, topic_lines in enumerate(lines):
-        for kind, line in topic_lines:
-            if kind == "heading":
-                for term in _heading_terms(line):
-                    if is_term(term, allow_single=True):
-                        define(term, i, "heading", line)
-                continue
-            if kind not in ("formula", "text", "list"):
-                continue
-            if (eq := _lhs(line)) and is_term(eq[0], allow_single=False):
-                if concept := define(eq[0], i, "formula", line):
-                    formulas.append((concept, eq[1]))
-                continue
-            if kind == "formula":
-                continue
-            if (m := _LABEL.match(line) or _RUN_IN.match(line)) and is_term(m["term"], allow_single=False):
-                define(m["term"], i, "label", line)
-            for m in _PROSE.finditer(line):
-                explicit = m["verb"].endswith(("defined as", "to"))
-                if is_term(m["term"], allow_single=explicit):
-                    define(m["term"], i, "prose", line[m.start():])
-    return formulas
-
-
-MIN_TAGS = 3  # a phrase tagged less often is usually a one-off description
-_DETERMINER = re.compile(r"^(?:the|an?|its|their|these|this|our)\s+", re.I)
-
-
-def _collect_tagged(lines: list[list[tuple[str, str]]], tags: list[str], reg: _Registry, limit: float) -> None:
-    """Register phrases the term model tagged, at the topic that clearly deals with them ("home").
-
-    The home has the phrase in a heading, or holds at least half of all its mentions and three or more.
-    Without such a topic the phrase is left out: a link to an arbitrary mention would mislead.
-    """
-    count: Counter[tuple[str, ...]] = Counter()
-    label: dict[tuple[str, ...], str] = {}
-    for tag in tags:
-        term = _DETERMINER.sub("", " ".join(tag.split()))
-        key = stems(term)
-        if len(key) > 1 and is_term(term, allow_single=False):  # single words are too ambiguous ("risk", "price")
-            count[key] += 1
-            label.setdefault(key, term)
-
-    words = [[(kind, line, stems(line)) for kind, line in topic_lines] for topic_lines in lines]
-    for key, n in count.items():
-        known = reg.by_surface.get(key)
-        if n < MIN_TAGS or key in reg.ignored or (known and known.defined):
-            continue
-        mentions: Counter[int] = Counter()
-        headed: set[int] = set()
-        evidence: dict[int, str] = {}
-        for i, topic_lines in enumerate(words):
-            for kind, line, w in topic_lines:
-                hits = sum(w[j : j + len(key)] == key for j in range(len(w) - len(key) + 1))
-                if hits:
-                    mentions[i] += hits
-                    evidence.setdefault(i, line)
-                    if kind == "heading":
-                        headed.add(i)
-        if not 2 <= len(mentions) <= limit:
-            continue
-        home = max(headed or mentions, key=lambda i: (mentions[i], -i))
-        if home in headed or mentions[home] >= max(3, mentions.total() / 2):
-            if concept := reg.get(label[key]):
-                concept.define(home, "mention", evidence[home])
-
-
-def _mentions(text: str, reg: _Registry, longest: int) -> dict[str, tuple[Concept, int, int]]:
-    """Concepts named in text -> first span. Longest match wins: "modified duration" isn't also "duration"."""
-    words = list(_WORD.finditer(text))
-    keys = [stem(w[0]) for w in words]
-    found: dict[str, tuple[Concept, int, int]] = {}
-    i = 0
-    while i < len(words):
-        token = words[i][0]
-        for n in range(min(longest, len(words) - i), 0, -1):
-            gaps = (text[a.end():b.start()] for a, b in zip(words[i:i + n], words[i + 1:i + n]))
-            hit = reg.by_surface.get(tuple(keys[i:i + n]))
-            if n == 1 and hit is None:
-                hit = reg.by_abbr.get(token) or (reg.by_abbr.get(token[:-1]) if token.endswith("s") else None)
-            gaps = list(gaps)
-            if hit and n == 2 and "-" in hit.label and gaps == [" "] and len(_WORD.findall(hit.label)) == 2:
-                continue  # "pay interest only if ..." isn't "interest-only"
-            if hit and all(not g.strip(" -\n") for g in gaps):  # no punctuation inside a term
-                found.setdefault(hit.id, (hit, words[i].start(), words[i + n - 1].end()))
-                i += n
-                break
-        else:
-            i += 1
-    return found
-
-
-def extract_concepts(topics: list[Topic], cfg: RelateConfig, tags: list[str] | None = None) -> list[Concept]:
-    """`tags`: phrases found by the term model, if one is used."""
-    headings = {h for t in topics for h in [*t.path, *(b.md.strip() for b in t.blocks if b.kind == "heading")]}
-    lines = [list(_lines(t, headings)) for t in topics]
-    reg = _Registry(cfg)
-    _collect_abbreviations(lines, reg)
-    formulas = _collect_definitions(lines, reg)
-    # Terms that turn up nearly everywhere ("bond" in a bond book) say nothing about relatedness.
-    limit = max(4, cfg.max_concept_share * len(topics))
-    if tags:
-        _collect_tagged(lines, tags, reg, limit)
-
-    ids: dict[str, int] = {}
-    for c in reg.concepts:  # different terms can share a slug
-        ids[c.id] = ids.get(c.id, 0) + 1
-        if ids[c.id] > 1:
-            c.id = f"{c.id}-{ids[c.id]}"
-
-    longest = max((len(s) for s in reg.by_surface), default=1)
-    for i, topic_lines in enumerate(lines):
-        for _, line in topic_lines:
-            for c, a, b in _mentions(line, reg, longest).values():
-                c.used.setdefault(i, snippet(line, a, b))
-    for concept, rhs in formulas:
-        concept.depends_on |= _mentions(rhs, reg, longest).keys() - {concept.id}
-
-    kept = [c for c in reg.concepts if c.defined and len(c.used.keys() | c.defined.keys()) <= limit]
-    kept_ids = {c.id for c in kept}
-    for c in kept:
-        c.depends_on &= kept_ids
-    return kept
-
-
-def concept_edges(topics: list[Topic], concepts: list[Concept], cfg: RelateConfig) -> list[Edge]:
-    """Edges to the best definition of every concept a topic names, one per topic pair and type.
-
-    `prerequisite`: used here, defined earlier. These only point backwards in reading order, so they
-    can't form a cycle. `defined_later`: used here, only defined further on. `also_defines`: defined in
-    both places (overlap, or one topic introducing what the other details); points at the earlier topic.
-    """
-    grouped: dict[tuple[int, int, str], list[tuple[float, float, Concept]]] = defaultdict(list)
-    for c in concepts:
-        spread = len(c.used.keys() | c.defined.keys())
-        rarity = math.log(1 + len(topics) / spread)
-        for i in c.used.keys() | c.defined.keys():
-            earlier = [d for d in c.defined if d < i]
-            if i in c.defined and not earlier:
-                continue
-            best = max(earlier or c.defined, key=lambda d: (c.confidence[c.defined[d][0]], -d))
-            conf = c.confidence[c.defined[best][0]]
-            if i in c.defined:
-                conf = min(conf, c.confidence[c.defined[i][0]])
-            kind = "also_defines" if i in c.defined else "prerequisite" if earlier else "defined_later"
-            grouped[i, best, kind].append((conf * rarity, conf, c))
-
-    by_src: dict[int, list[tuple[bool, float, Edge]]] = defaultdict(list)
-    for (i, dst, kind), hits in grouped.items():
-        hits.sort(key=lambda h: (-h[0], h[2].id))
-        top = hits[0][2]
-        evidence = top.defined[i][1] if kind == "also_defines" else top.used[i]
-        defined = any(h[2].defined[dst][0] != "mention" for h in hits)
-        method = "concept" if defined else "term_model"
-        edge = Edge(i, dst, kind, method, max(h[1] for h in hits), [h[2].id for h in hits], evidence)
-        by_src[i].append((not defined, -sum(h[0] for h in hits), edge))
-    # strongest first, but links that only rest on the term model never push out a definition
-    ranked = {i: sorted(found, key=lambda x: (x[0], x[1], x[2].dst)) for i, found in by_src.items()}
-    return [e for i in sorted(ranked) for _, _, e in ranked[i][: cfg.max_concept_edges]]
+def symbol_key(symbol: str) -> str:
+    return re.sub(r"[\s{}]", "", symbol)
