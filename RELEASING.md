@@ -37,13 +37,14 @@ to the installation. Then:
 3. **Folders of earlier releases**, on copies: convert into them, and look at what `doc2topics restore` lists. Notes and
    edits have to survive, and what was there before has to be among the versions.
 4. **Measurements**: run those in `benchmarks/` whose code was touched, and write the new results beside the old ones.
-5. **Stored stages**: if a stage gives another result for the same input, raise its number in `stages.VERSIONS`. If the
+5. **The version**: its number is in `pyproject.toml` and in `src/doc2topics/api.py`.
+6. **Stored stages**: if a stage gives another result for the same input, raise its number in `stages.VERSIONS`. If the
    meaning of a published field changes, raise `SCHEMA_VERSION` in `publish.py`.
 
 ## Results of 23 December 2026
 
-Version 0.1.0 on macOS 13.7 (Intel i5-7360U, 16 GB). The fast tests ran in a sandbox that only reaches this computer. No
-provider was asked for anything: requests were simulated.
+Version 0.2.0, tested just before its number was raised, on macOS 13.7 (Intel i5-7360U, 16 GB). The fast tests ran in a
+sandbox that only reaches this computer. No provider was asked for anything: requests were simulated.
 
 | Python | Installed | Fast tests | Besides |
 |---|---|---|---|

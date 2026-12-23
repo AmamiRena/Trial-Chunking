@@ -34,7 +34,7 @@ JOBS_DIR = Path(os.environ.get("DOC2TOPICS_JOBS_DIR", Path(tempfile.gettempdir()
 executor = ThreadPoolExecutor(max_workers=int(os.environ.get("DOC2TOPICS_WORKERS", "1")))
 jobs: dict[str, dict] = {}  # in-memory registry; swap for Redis/DB when running several workers
 
-app = FastAPI(title="doc2topics", version="0.1.0")
+app = FastAPI(title="doc2topics", version="0.2.0")
 install_web(app)
 
 

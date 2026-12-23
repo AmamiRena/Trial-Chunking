@@ -1,6 +1,6 @@
 [project]
 name = "doc2topics"
-version = "0.1.0"
+version = "0.2.0"
 description = "Split PDF/EPUB books into small, topic-sized Markdown files for LLMs (formulas, tables, pictures preserved)."
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
