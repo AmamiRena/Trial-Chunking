@@ -15,11 +15,12 @@ from typer.testing import CliRunner
 
 from doc2topics.cli import app
 from doc2topics.config import Config
+from doc2topics.evidence import Location, Source
 from doc2topics.ingest import mistral_ocr
 from doc2topics.ingest.assets import AssetWriter
 from doc2topics.ingest.markdown import blocks_from_markdown
 from doc2topics.ingest.ocr import OcrError, _append_page, html_table_to_pipe, tidy_markdown
-from doc2topics.ir import Block
+from doc2topics.ir import Block, Topic
 from doc2topics.pipeline import convert, load_blocks
 from doc2topics.requirements_check import RequirementError
 
@@ -249,8 +250,8 @@ def test_docling_caches_from_before_the_engine_setting_still_count(fixtures_dir,
 
 def test_tidy_separates_headings_tables_and_pictures():
     md = "# Title\ntext\n| a | b |\n|---|---|\n| 1 | 2 |\nmore ![x](gone.png)\n## Next\n```\n# not a heading\n```\n$$\n|x|\n$$"
-    assert tidy_markdown(md, {}) == (
-        "# Title\n\ntext\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nmore \n\n## Next\n\n```\n# not a heading\n```\n$$\n|x|\n$$\n"
+    assert tidy_markdown(md, {"gone.png": "1.png"}) == (
+        "# Title\n\ntext\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nmore ![](1.png)\n\n## Next\n\n```\n# not a heading\n```\n$$\n|x|\n$$\n"
     )
 
 
@@ -258,8 +259,17 @@ def test_picture_names_cannot_leave_the_page_folder(tmp_path):
     from doc2topics.ingest.ocr import OcrPage, _save
 
     _save(tmp_path / "ocr", OcrPage(1, "![a](../../evil.png)\n\n![b](/etc/x.png)", {"../../evil.png": png()}))
-    assert (tmp_path / "ocr/p0001/page.md").read_text() == "![](evil.png)\n"
+    assert (tmp_path / "ocr/p0001/page.md").read_text().split() == ["![](evil.png)", "![](x.png)"]
     assert not list(tmp_path.glob("*.png"))
+
+
+def test_a_picture_the_engine_did_not_deliver_is_reported(mistral, tmp_path, monkeypatch):
+    whole = mistral.page
+    monkeypatch.setattr(mistral, "page", lambda index, n: whole(index, n) | {"images": []} if n == 2 else whole(index, n))
+    blocks, _ = load_blocks(make_pdf(tmp_path / "a.pdf", 2), config(), tmp_path / "out", "0" * 64)
+    assert [(b.page, b.md, b.warning) for b in blocks if b.kind == "picture"] == [
+        (1, "![figure](assets/fig-0001.png)", ""), (2, "[Figure: figure]", "missing_picture"),
+    ]  # fmt: skip
 
 
 def test_html_tables_become_pipe_tables():
@@ -288,9 +298,15 @@ def test_text_after_a_formula_does_not_swallow_the_page(tmp_path):
     ],
 )
 def test_paragraph_cut_by_a_page_break(before, after, joined):
-    blocks = [Block("text", before, page=1)]
-    _append_page(blocks, [Block("text", after, page=2)])
-    assert [b.md for b in blocks] == joined
+    def on(page, text):
+        return Block("text", text, page=page, source=Source("text", text, locations=(Location(page),)))
+
+    blocks = [on(5, before)]
+    _append_page(blocks, [on(6, after)])
+    assert [b.md for b in blocks] == joined and Topic("T", [], blocks).pages == (5, 6)
+    parts = [(loc.page, b.source.text.encode()[slice(*(loc.part or (0, None)))].decode()) for b in blocks for loc in b.source.locations]
+    assert parts == [(5, before), (6, after)]  # as they stand on their pages
+    assert [loc.hyphen for loc in blocks[0].source.locations][:1] == [joined == ["the prepayment rate"]]
 
 
 # -- PaddleOCR (a stand-in process that speaks the worker's protocol)

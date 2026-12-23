@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,7 +26,7 @@ def write_output(topics: list[Topic], folder: Path, meta: dict) -> dict:
         entry = {"id": topic_id, "title": topic.title, "path": topic.path, "file": f"{topic_id}-{slugify(topic.title)}.md"}
         data, spans = render_topic(topic, topic_id)
         (folder / entry["file"]).write_bytes(data)
-        entries.append(describe(entry, topic, data))
+        entries.append(describe(entry, topic, folder))
         places.append(spans)
     manifest = {
         **meta,
@@ -37,17 +38,22 @@ def write_output(topics: list[Topic], folder: Path, meta: dict) -> dict:
     return manifest
 
 
-def describe(entry: dict, topic: Topic, data: bytes) -> dict:
-    """The entry of a topic in the manifest, brought in line with its content. ``data``: its file."""
+_LINKED = re.compile(r"""(?:\]\(|\bsrc=")(assets/[^)"\s]+)""")
+
+
+def describe(entry: dict, topic: Topic, folder: Path) -> dict:
+    """The entry of a topic in the manifest, brought in line with its content; its file is in ``folder``."""
+    pictures = [name for b in topic.blocks for name in ([b.asset] if b.asset else _LINKED.findall(b.md) if b.kind != "code" else [])]
+    shown = {b.asset for b in topic.blocks}
     return entry | {
         "pages": list(topic.pages) if topic.pages else None,
         "tokens": topic.tokens,
-        "assets": [b.asset for b in topic.blocks if b.asset],
+        "assets": [name for name in dict.fromkeys(pictures) if name in shown or (folder / name).is_file()],
         "blocks": [b.source.id for b in topic.blocks],
         "chapter_id": topic.chapter_id,
         "split_reason": topic.split_reason,
         "oversize_reason": topic.oversize_reason,
-        "sha1": hashlib.sha1(data).hexdigest(),
+        "sha1": hashlib.sha1((folder / entry["file"]).read_bytes()).hexdigest(),
     }
 
 
@@ -55,7 +61,7 @@ def write_manifest(manifest: dict, topics: list[Topic], places: list[list[Span]]
     """Everything that describes the topic files, which are there already. ``places``: the spans in each of them."""
     write_blocks([(e["file"], t, spans) for e, t, spans in zip(manifest["topics"], topics, places, strict=True)], folder)
     manifest["total_tokens"] = sum(e["tokens"] for e in manifest["topics"])
-    manifest["quality"] = summary([b for t in topics for b in t.blocks])
+    manifest["quality"] = summary([b for t in topics for b in t.blocks]) | {"warnings": manifest.get("quality", {}).get("warnings", [])}
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "00_index.md").write_bytes(index_md(manifest).encode())
 

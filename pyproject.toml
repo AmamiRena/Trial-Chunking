@@ -10,6 +10,7 @@ dependencies = [
     "ebooklib>=0.18",
     "filelock>=3.12",         # one writer per output folder
     "langchain-core>=0.3",
+    "markdown-it-py>=3",      # Markdown sources, and topic pages in the web app
     "tiktoken>=0.7",
     "numpy",
     "pydantic>=2",
@@ -29,7 +30,6 @@ api = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "python-multipart>=0.0.9",
-    "markdown-it-py>=3",      # web app: topic pages
     "latex2mathml>=3.77",     # web app: formulas
     "python-dotenv>=1",       # web app: API keys in .env
 ]

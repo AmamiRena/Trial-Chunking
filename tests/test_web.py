@@ -464,6 +464,11 @@ def test_formulas_money_and_pictures():
     assert '<td colspan="2">c</td>' in html and "onclick" not in html
 
 
+def test_a_formula_that_is_not_closed_only_affects_its_paragraph():
+    html = topic_html("$$\nx = 1\n\nThe price falls.\n\n## Next\n\n$$\ny = 2\n$$\n", "/a")
+    assert "<p>The price falls.</p>" in html and "<h2>Next</h2>" in html and html.count('display="block"') == 1
+
+
 def test_page_is_served(client):
     r = client.get("/")
     assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]

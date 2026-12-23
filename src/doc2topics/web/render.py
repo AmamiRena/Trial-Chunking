@@ -15,6 +15,8 @@ from xml.etree.ElementTree import tostring
 from latex2mathml.converter import convert_to_element
 from markdown_it import MarkdownIt
 
+from ..ingest.markdown import formula_end
+
 _FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
 _INLINE_MATH = re.compile(r"\$(?!\s)((?:\\.|[^$\\])+?)(?<!\s)\$(?!\d)", re.S)  # pandoc's rule: "$5 to $10" is money
 
@@ -80,18 +82,16 @@ def _math_block(state, start_line: int, end_line: int, silent: bool) -> bool:
     pos = state.bMarks[start_line] + state.tShift[start_line]
     if not state.src.startswith("$$", pos):
         return False
-    close = state.src.find("$$", pos + 2)
-    if close < 0 or close >= state.eMarks[end_line - 1]:
+    last = formula_end(lambda n: state.src[state.bMarks[n] + state.tShift[n] : state.eMarks[n]], start_line, end_line)
+    if last is None:
         return False
-    last = start_line
-    while state.eMarks[last] < close:
-        last += 1
-    if state.src[close + 2 : state.eMarks[last]].strip():  # text follows on the same line: leave it to the inline rule
+    content, _, after = state.src[pos + 2 : state.eMarks[last]].partition("$$")
+    if after.strip():  # text follows on the same line: leave it to the inline rule
         return False
     if not silent:
         token = state.push("math_block", "math", 0)
         token.block = True
-        token.content = state.src[pos + 2 : close].strip()
+        token.content = content.strip()
         token.map = [start_line, last + 1]
         state.line = last + 1
     return True

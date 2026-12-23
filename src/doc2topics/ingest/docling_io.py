@@ -6,18 +6,22 @@ import gc
 import logging
 import re
 import shutil
+from bisect import bisect_left
 from dataclasses import replace
+from functools import reduce
 from io import BytesIO
 from pathlib import Path
 
 from ..config import PdfConfig
-from ..evidence import Location, Source
+from ..evidence import Location, Source, joined
 from ..ir import Block
-from .assets import AssetWriter
+from .assets import AssetWriter, SavedPicture
 from .markdown import picture_block
 from .pages import page_numbers
 
 log = logging.getLogger(__name__)
+
+_JOINED = 2  # how join_documents puts a paragraph together that runs over two batches; raised when that changes
 
 
 def _skip_torch_compile_if_unsupported() -> None:
@@ -67,7 +71,10 @@ def convert_cached(src: Path, cfg: PdfConfig, cache_file: Path, batch_pages: int
 
     if cache_file.exists():
         log.info("Using the pages docling read earlier (%s)", cache_file.name)
-        return DoclingDocument.load_from_json(cache_file)
+        doc = DoclingDocument.load_from_json(cache_file)
+        if _versions(cache_file)[1] < _JOINED:
+            _join_again(doc)
+        return doc
     log.info("Converting %s with docling (first run downloads models; CPU runs take minutes)", src.name)
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     if src.suffix.lower() != ".pdf":
@@ -126,13 +133,18 @@ def parts_folder(cache_file: Path) -> Path:
 def _note_version(cache_file: Path) -> None:
     from importlib.metadata import version
 
-    cache_file.with_suffix(".version").write_text(version("docling"), encoding="utf-8")
+    cache_file.with_suffix(".version").write_text(f"{version('docling')}\njoined {_JOINED}", encoding="utf-8")
+
+
+def _versions(cache_file: Path) -> tuple[str | None, int]:
+    """Of the docling that wrote this stored result, and of the way its batches were joined."""
+    file = cache_file.with_suffix(".version")
+    noted = file.read_text(encoding="utf-8").split("\njoined ") if file.exists() else []
+    return noted[0] if noted else None, int(noted[1]) if len(noted) > 1 else 1
 
 
 def docling_version(cache_file: Path) -> str | None:
-    """Of the docling that wrote this stored result."""
-    file = cache_file.with_suffix(".version")
-    return file.read_text(encoding="utf-8") if file.exists() else None
+    return _versions(cache_file)[0]
 
 
 def join_documents(parts: list):
@@ -141,8 +153,7 @@ def join_documents(parts: list):
 
     if len(parts) == 1:
         return parts[0]
-    for before, after in zip(parts, parts[1:]):
-        _join_cut_paragraph(before, after)
+    ends = [max(part.pages) for part in parts if part.pages]
     original: dict[int, int] = {}  # concatenate() numbers the pages from 1
     end = 0
     for part in parts:
@@ -159,36 +170,65 @@ def join_documents(parts: list):
     for n, page in pages.items():
         page.page_no = n
     doc.pages = pages
+    _join_cut_paragraphs(doc, ends)
     return doc
 
 
-def _join_cut_paragraph(before, after) -> None:
-    """Docling rejoins a paragraph that runs over a page break, but can't see across two batches."""
+def _join_cut_paragraphs(doc, ends: list[int]) -> None:
+    """Docling puts a paragraph together that runs over a page break, but can't see from one batch into the next. There
+    the same is done here, by docling's rule (ReadingOrderPredictor.predict_merges) and with the same result, so that
+    the size of the batches doesn't show. ``ends``: the last page of every batch."""
     from docling_core.types.doc import DocItemLabel
 
-    def ends(doc, position: int):
-        items = [i for i, _ in doc.iterate_items() if getattr(i, "text", "x")]
-        item = items[position] if items else None
-        return item if item is not None and item.label in (DocItemLabel.TEXT, DocItemLabel.PARAGRAPH) else None
+    between = {DocItemLabel.PAGE_HEADER, DocItemLabel.PAGE_FOOTER, DocItemLabel.TABLE, DocItemLabel.PICTURE,
+               DocItemLabel.CAPTION, DocItemLabel.FOOTNOTE}  # fmt: skip
+    first = None  # the last paragraph, as long as only these came after it
+    for item, _ in doc.iterate_items():
+        if item.label in between or not item.prov:
+            continue
+        if item.label != DocItemLabel.TEXT:
+            first = None
+            continue
+        apart = first and bisect_left(ends, first.prov[-1].page_no) != bisect_left(ends, item.prov[0].page_no)
+        if apart and re.search(r".[a-z,\-\u00AD]\s*$", first.text) and re.match(r"\s*[a-zA-Z\u00C0-\u024F].", item.text):
+            _append(first, item)
+        else:
+            first = item
 
-    first, second = ends(before, -1), ends(after, 0)
-    if first is None or second is None:
-        return
-    if re.search(r"[a-z,\-]\s*$", first.text) and re.match(r"\s*[a-z]", second.text):  # docling's own test
-        hyphenated = re.search(r"[a-z]-\s*$", first.text)
-        head = first.text.rstrip()
-        first.text = head[:-1] + second.text.lstrip() if hyphenated else f"{head} {second.text.lstrip()}"
-        second.text = ""  # docling_to_blocks skips empty texts
+
+def _append(first, second) -> None:
+    """As docling does it: with a space between the parts, and a note which characters are where."""
+    start = len(first.text) + 1
+    for prov in second.prov:
+        first.prov.append(prov.model_copy(update={"charspan": tuple(n + start for n in prov.charspan)}))
+    first.text, first.orig = f"{first.text} {second.text}", f"{first.orig} {second.orig}"
+    second.text = second.orig = ""  # docling_to_blocks leaves it out
+
+
+def _join_again(doc) -> None:
+    """In results of earlier versions a paragraph over two batches doesn't say that it goes on elsewhere, or that a hyphen
+    was removed. Both can be told, because its second part still has its place and its original text."""
+    from docling_core.types.doc import DocItemLabel
+
+    first = None
+    for item, _ in doc.iterate_items():
+        if item.label not in (DocItemLabel.TEXT, DocItemLabel.PARAGRAPH):
+            first = None
+        elif item.text or not item.orig:
+            first = item if item.text else first
+        elif first is not None:
+            first.text, item.text = first.orig, item.orig
+            _append(first, item)
 
 
 def convert_html_chapters(chapters: list[tuple[str, bytes]]):
-    """Yield one DoclingDocument per XHTML chapter (EPUB fallback when pandoc is missing)."""
+    """Yield (name, DoclingDocument) per XHTML chapter (EPUB fallback when pandoc is missing)."""
     from docling.datamodel.base_models import DocumentStream, InputFormat
     from docling.document_converter import DocumentConverter
 
     converter = DocumentConverter(allowed_formats=[InputFormat.HTML])
     for name, data in chapters:
-        yield converter.convert(DocumentStream(name=name, stream=BytesIO(data))).document
+        yield name, converter.convert(DocumentStream(name=Path(name).with_suffix(".html").name, stream=BytesIO(data))).document
 
 
 def doc_title(doc) -> str | None:
@@ -318,7 +358,7 @@ def _cluster_block(
     regs = [regions[i] for i in members]
     box = (min(r.l for r in regs), min(r.t for r in regs), max(r.r for r in regs), max(r.b for r in regs))
     kind = "formula" if any(items[i].label == DocItemLabel.FORMULA for i in members) else "text"
-    source = _joined([_source(doc, items[i], kind) for i in members])
+    source = reduce(joined, [_source(doc, items[i], kind) for i in members])
     block = Block(kind=kind, md="\n\n".join(p for p in parts if p), page=regs[0].page, suspect=suspect, source=source)
     if suspect:  # the others are never sent to the VLM
         crop = page_images.crop(regs[0].page, box)
@@ -326,10 +366,17 @@ def _cluster_block(
     return block
 
 
-def _joined(sources: list[Source]) -> Source:
-    """One record for a block that is put together from several items."""
-    text, places = "\n".join(s.text for s in sources), tuple(loc for s in sources for loc in s.locations)
-    return replace(sources[0], text=text, locations=places)
+def _paragraph(doc, item, page: int | None) -> Block:
+    """A paragraph that runs over a page break or a column has several places. Docling notes which characters are where."""
+    whole, places, spans = _source(doc, item, "text"), _locations(doc, item), [prov.charspan for prov in item.prov]
+    follow = all(b[0] == a[1] + 1 for a, b in zip([(0, -1), *spans], [*spans, (len(item.text) + 1, 0)]))
+    if len(spans) < 2 or not follow or whole.text != item.text:
+        return Block(kind="text", md=item.text.strip(), page=page, source=whole)
+    first, *rest = [replace(whole, text=item.text[a:b], locations=(place,)) for (a, b), place in zip(spans, places)]
+    block = Block(kind="text", md=first.text.strip(), page=page, source=first)
+    for part in rest:
+        block.go_on(part.text.strip(), part)
+    return block
 
 
 # Helvetica-Bold advance widths (1/1000 em) for ASCII 32-126
@@ -399,13 +446,14 @@ def docling_to_blocks(
     skip_labels = {DocItemLabel.PAGE_HEADER, DocItemLabel.PAGE_FOOTER}
     # captions are rendered with their table/picture; orphan captions stay as text
     attached = {ref.cref for item in [*doc.tables, *doc.pictures] for ref in item.captions} | _running_heads(doc)
-    items = [item for item, _depth in doc.iterate_items() if getattr(item, "self_ref", None) not in attached]
+    items = [item for item, _ in doc.iterate_items() if item.self_ref not in attached and (getattr(item, "text", "x") or item.orig)]
     cluster_of: dict[int, tuple[list[int], bool]] = {}
     regions: list = []
     if page_images is not None:
         clusters, regions = _formula_clusters(doc, items)
         cluster_of = {i: c for c in clusters for i in c[0]}
     blocks: list[Block] = []
+    unread = 0
     for idx, item in enumerate(items):
         page = item.prov[0].page_no if getattr(item, "prov", None) else None
         label = getattr(item, "label", None)
@@ -421,11 +469,17 @@ def docling_to_blocks(
         elif isinstance(item, PictureItem):
             if picture_class(item) in drop_picture_classes:
                 continue
-            image = item.get_image(doc)
-            pic = assets.add_image(image) if image is not None else None
+            image, caption = item.get_image(doc), item.caption_text(doc)
+            if image is None and not caption:
+                unread += 1
+                continue
+            pic = assets.add_image(image) if image is not None else SavedPicture("", None)
             if item.image is not None:
                 item.image._pil = None  # docling keeps every decoded picture; ours is on disk now
-            if block := picture_block(pic, item.caption_text(doc), page):
+            block = picture_block(pic, caption, page)
+            if block is None and caption:  # too small to matter, but what was written below it may
+                block = Block(kind="text", md=caption, page=page)
+            if block is not None:
                 block.source = replace(block.source, locations=_locations(doc, item))
                 blocks.append(block)
         elif isinstance(item, SectionHeaderItem) or label == DocItemLabel.TITLE:
@@ -439,7 +493,7 @@ def docling_to_blocks(
             line, source = f"{marker} {item.text.strip()}", _source(doc, item, "list")
             if blocks and blocks[-1].kind == "list" and blocks[-1].page in (page, None):
                 blocks[-1].md += "\n" + line
-                blocks[-1].source = _joined([blocks[-1].source, source])
+                blocks[-1].source = joined(blocks[-1].source, source)
                 blocks[-1].refresh()
             else:
                 blocks.append(Block(kind="list", md=line, page=page, source=source))
@@ -452,7 +506,8 @@ def docling_to_blocks(
         elif label == DocItemLabel.CODE:
             blocks.append(Block(kind="code", md=f"```\n{item.text.rstrip()}\n```", page=page, source=_source(doc, item, "code")))
         elif isinstance(item, TextItem) and label not in skip_labels:
-            text = item.text.strip()
-            if text:
-                blocks.append(Block(kind="text", md=text, page=page, source=_source(doc, item, "text")))
+            if item.text.strip():
+                blocks.append(_paragraph(doc, item, page))
+    if unread:
+        log.warning("%d pictures without a caption could not be read; they are left out", unread)
     return blocks

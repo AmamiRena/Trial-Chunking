@@ -9,9 +9,15 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from .evidence import Source
+from .evidence import Source, joined
 
 ATOMIC_KINDS = {"table", "formula", "picture", "code"}
+WARNINGS = {  # what a reader found wrong with a block; its text is there as it was found
+    "unclosed_formula": "the $$ of a formula has no counterpart",
+    "unclosed_code": "a code block isn't closed, so everything after it was taken for code",
+    "unclosed_html": "an HTML element isn't closed",
+    "missing_picture": "the output doesn't have a picture that belongs here: its file can't be read, or it is only on the web",
+}
 
 
 @lru_cache(maxsize=1)
@@ -52,8 +58,10 @@ class Block:
     image: object = field(default=None, repr=False)
     size: float = 0.0  # heading: estimated font size in points; 0 = unknown
     pinned: bool = False  # heading from the PDF's bookmarks: its level is certain
+    bookmark: int | None = None  # and the page to which that bookmark leads
     guessed: bool = False  # heading whose level was worked out from numbers or font sizes, as the source gave none
     suspect: bool = False  # formula that looks garbled; repair_formulas re-transcribes it from `image`
+    warning: str = ""  # see WARNINGS
     source: Source | None = None  # the block as it was found; made from the values given here if a reader has no other
     tokens: int = 0
 
@@ -65,6 +73,19 @@ class Block:
     @property
     def atomic(self) -> bool:
         return self.kind in ATOMIC_KINDS
+
+    @property
+    def pages(self) -> list[int]:
+        """Every page it stands on. ``page`` alone tells it if nothing is known about the places."""
+        return [loc.page for loc in self.source.locations if loc.page] or [self.page] * bool(self.page)
+
+    def go_on(self, text: str, source: Source) -> None:
+        """The paragraph goes on in another place, say, on the next page. A word that was divided there is one word again."""
+        end, begin = self.md[-2:], text[:1]
+        divided = end.endswith("\u00ad") or (end[1:] == "-" and end[0].islower() and begin.islower())
+        self.source = joined(self.source, source, divided)
+        self.md = self.md[:-1] + text if divided else self.md + ("" if re.fullmatch(r"\w-", end) else " ") + text
+        self.refresh()
 
     @property
     def plain(self) -> str:
@@ -79,13 +100,14 @@ class Block:
         self.caption = _SPACES.sub(" ", self.caption).strip()
         if self.kind == "picture":
             self.md = render_picture(self)
-        elif self.kind == "table" and self.md.lstrip().startswith("|"):
+        elif self.kind == "table" and "|" in self.md and not self.md.lstrip().startswith("<"):
             self.md = compact_pipe_table(self.md)
         self.tokens = count_tokens(self.md)
 
 
 _SPACES = re.compile(r"[ \t ]+")  # PDF text layers often separate words with tabs
 _CELL_SPLIT = re.compile(r"(?<!\\)\|")
+_ROW = re.compile(r"\|?(.*?)(?:(?<!\\)\|)?", re.S)  # one | at each end belongs to the frame; || begins with an empty cell
 _SEPARATOR_CELL = re.compile(r"^:?-+:?$")
 
 
@@ -98,7 +120,7 @@ def compact_pipe_table(md: str) -> str:
     """Drop the column-alignment padding (spaces, long dashes) that costs tokens but carries nothing."""
     rows = []
     for line in md.strip().splitlines():
-        cells = [c.strip() for c in _CELL_SPLIT.split(line.strip().strip("|"))]
+        cells = [c.strip() for c in _CELL_SPLIT.split(_ROW.fullmatch(line.strip())[1])]
         if cells and all(_SEPARATOR_CELL.match(c) for c in cells):
             cells = [(":" if c.startswith(":") else "") + "---" + (":" if c.endswith(":") and len(c) > 1 else "") for c in cells]
         rows.append("| " + " | ".join(cells) + " |")
@@ -154,7 +176,7 @@ class Topic:
 
     @property
     def pages(self) -> tuple[int, int] | None:
-        ps = [b.page for b in self.blocks if b.page]
+        ps = [p for b in self.blocks for p in b.pages]
         return (min(ps), max(ps)) if ps else None
 
     @property

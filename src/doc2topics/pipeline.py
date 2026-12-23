@@ -12,13 +12,14 @@ import json
 import logging
 import shutil
 from collections.abc import Callable
+from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .config import Config
 from .enrich.captions import caption_pictures
 from .enrich.formulas import PROMPT_VERSION, repair_formulas
-from .evidence import digest, identify
+from .evidence import Location, digest, identify
 from .ingest.assets import AssetWriter
 from .ir import Block, Topic, token_counter
 from .publish import (
@@ -62,6 +63,13 @@ MARKDOWN_SUFFIXES = {".md", ".markdown"}
 _NOT_DOCLING = {"drop_picture_classes", "formula_repair", "formula_repair_model", "ocr_engine", "ocr_model"}
 
 
+NO_PANDOC = {
+    "code": "no_pandoc",
+    "message": "pandoc is not installed, so this EPUB was read without it: formulas and pictures may be missing. "
+    "Install pandoc and convert the EPUB again to get them.",
+}
+
+
 def _docling_cache(cfg: Config, cache: Path, sha: str) -> Path:
     opts_key = hashlib.sha1(cfg.pdf.model_dump_json(exclude=_NOT_DOCLING).encode()).hexdigest()[:8]
     return cache / f"docling-{sha[:12]}-{opts_key}.json"
@@ -82,20 +90,24 @@ def load_blocks(
     if suffix in MARKDOWN_SUFFIXES:
         from .ingest.markdown import blocks_from_markdown
 
-        return blocks_from_markdown(src.read_text(encoding="utf-8"), src.parent, assets, src.name), None
+        return blocks_from_markdown(src.read_text(encoding="utf-8-sig"), src.parent, assets, src.name), None
 
     if suffix == ".epub":
-        from .ingest.epub import epub_chapters_html, epub_to_markdown, epub_title, has_pandoc
+        from .ingest.epub import Chapters, epub_chapters_html, epub_to_markdown, epub_title, has_pandoc
 
         if has_pandoc():
             from .ingest.markdown import blocks_from_markdown
 
             md, media_root = epub_to_markdown(src, cache / f"pandoc-{sha[:12]}")
-            return blocks_from_markdown(md, media_root, assets, "pandoc.md", derived=True), epub_title(src)
-        log.warning("pandoc not found: EPUB formulas and images will be lost (brew install pandoc)")
+            return blocks_from_markdown(md, media_root, assets, "pandoc.md", Chapters()), epub_title(src)
+        log.warning(NO_PANDOC["message"])
         from .ingest.docling_io import convert_html_chapters, docling_to_blocks
 
-        blocks = [b for doc in convert_html_chapters(epub_chapters_html(src)) for b in docling_to_blocks(doc, assets)]
+        blocks = []
+        for name, doc in convert_html_chapters(epub_chapters_html(src)):
+            for b in docling_to_blocks(doc, assets):
+                b.source = replace(b.source, locations=(Location(chapter=name),))
+                blocks.append(b)
         return blocks, epub_title(src)
 
     if suffix == ".pdf" and cfg.pdf.reader != "docling":
@@ -148,17 +160,35 @@ def _installed(package: str) -> str | None:
 def _parsers(src: Path, cfg: Config, cache: Path, sha: str) -> dict:
     """What read the document -> its version, or the model. None = not known, for results of earlier runs."""
     suffix = src.suffix.lower()
+    markdown = {"markdown-it-py": _installed("markdown-it-py")}
     if suffix in MARKDOWN_SUFFIXES:
-        return {}
+        return markdown
     if suffix == ".epub":
         from .ingest.epub import has_pandoc, pandoc_version
 
-        return {"pandoc": pandoc_version(cache / f"pandoc-{sha[:12]}")} if has_pandoc() else {"docling": _installed("docling")}
+        if not has_pandoc():
+            return {"docling": _installed("docling")}
+        return {"pandoc": pandoc_version(cache / f"pandoc-{sha[:12]}"), **markdown}
     if suffix == ".pdf" and cfg.pdf.reader != "docling":
-        return {cfg.pdf.reader: cfg.pdf.ocr_model_name}
+        return {cfg.pdf.reader: cfg.pdf.ocr_model_name, **markdown}
     from .ingest.docling_io import docling_version
 
     return {"docling": docling_version(_docling_cache(cfg, cache, sha))}
+
+
+def _reading_warnings(src: Path, cache: Path, sha: str, parsers: dict) -> list[dict]:
+    """What this way of reading has lost, or may have."""
+    if src.suffix.lower() != ".epub":
+        return []
+    if "pandoc" not in parsers:
+        return [NO_PANDOC]
+    from .ingest.epub import lost_pictures
+
+    if not (lost := lost_pictures(src, cache / f"pandoc-{sha[:12]}")):
+        return []
+    message = f"pandoc left out {len(lost)} picture{'s' * (len(lost) > 1)} of this EPUB: {', '.join(lost)}"
+    log.warning(message)
+    return [{"code": "lost_pictures", "message": message}]
 
 
 def convert(
@@ -208,7 +238,8 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
         summary = "{} blocks extracted ({} pictures, {} tables, {} formulas)".format(len(blocks), *counts)
         by_docling = suffix == ".pdf" and cfg.pdf.reader == "docling"
         unread = by_docling and parts_folder(_docling_cache(cfg, cache, sha)).exists()
-        details = {"parsers": _parsers(src, cfg, cache, sha)}
+        parsers = _parsers(src, cfg, cache, sha)
+        details = {"parsers": parsers, "warnings": _reading_warnings(src, cache, sha, parsers)}
         return Outcome(summary + (", some pages could not be read" if unread else ""), complete=not unread, details=details)
 
     def formulas(folder: Path) -> Outcome:
@@ -250,6 +281,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
             "source_sha256": sha,
             "converter": {"name": "doc2topics", "version": _installed("doc2topics")},
             "parsers": was_read.details.get("parsers", {}),
+            "quality": {"warnings": was_read.details.get("warnings", [])},
             "settings_sha256": digest({k: v for k, v in config.items() if k != "resources"}),  # those only change the speed
             "config": config,
         }
@@ -363,7 +395,7 @@ def _copy_with_edits(out_dir: Path, draft: Path) -> tuple[dict, list[Topic]]:
         log.info("%d topics were edited by hand; they are kept as they are", len(edited))
     for k, (e, t) in enumerate(zip(entries, topics)):
         if e["file"] in edited:
-            entries[k] = describe(e, t, (draft / e["file"]).read_bytes()) | {"edited": True}
+            entries[k] = describe(e, t, draft) | {"edited": True}
             for name in entries[k]["assets"]:
                 if name not in export.files:
                     log.warning("%s shows %s, which is not a picture of this document. Downloads won't contain it", e["file"], name)

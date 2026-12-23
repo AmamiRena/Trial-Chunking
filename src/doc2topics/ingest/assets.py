@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
+from urllib.parse import unquote
 
 from PIL import Image
 
@@ -14,7 +17,7 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class SavedPicture:
-    asset: str  # path relative to the output folder, e.g. "assets/fig-0003.png"
+    asset: str  # path relative to the output folder, e.g. "assets/fig-0003.png"; "" = there is one, but it can't be read
     image: Path | None  # the file itself: only the path is kept, so the pixels can be freed
     digest: str = ""  # sha256 of the picture as it was in the document
 
@@ -47,13 +50,19 @@ class AssetWriter:
         image.save(path)
         return path
 
-    def add_file(self, path: Path) -> SavedPicture | None:
+    def add_link(self, folder: Path, link: str) -> SavedPicture | None:
+        """The picture behind a link in a text that lies in ``folder``: a file there, or written into the link itself."""
         try:
-            with Image.open(path) as im:
-                return self.add_image(im, hashlib.sha256(path.read_bytes()).hexdigest())
-        except Exception as e:  # SVG or unreadable -> skip, but say so
-            log.warning("Skipping image %s: %s", path, e)
-            return None
+            if link.lower().startswith("data:"):
+                data = base64.b64decode(unquote(link.partition(",")[2]))
+            else:
+                file = folder / link
+                data = (file if file.is_file() else folder / unquote(link)).read_bytes()
+            with Image.open(BytesIO(data)) as im:
+                return self.add_image(im, hashlib.sha256(data).hexdigest())
+        except Exception as e:  # missing, or a format like SVG
+            log.warning("Skipping image %s: %s", link[:200] or "without a file", str(e)[:200])
+            return SavedPicture("", None)
 
     def reset(self) -> None:
         if self.dir.exists():

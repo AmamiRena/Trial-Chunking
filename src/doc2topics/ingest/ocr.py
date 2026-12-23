@@ -76,7 +76,7 @@ def ocr_to_blocks(
     blocks: list[Block] = []
     for n in pages:
         file = _page_file(folder, n)
-        page_blocks = blocks_from_markdown(file.read_text(encoding="utf-8"), file.parent, assets)
+        page_blocks = blocks_from_markdown(file.read_text(encoding="utf-8"), file.parent, assets, f"Page {n}", scanned=True)
         for b in page_blocks:
             b.page, b.source = n, replace(b.source, locations=(Location(page=n),))
         _append_page(blocks, page_blocks)
@@ -131,8 +131,9 @@ _STANDALONE = re.compile(r"#{1,6}\s+\S|!\[[^\]]*\]\([^)\s]+\)$")
 def tidy_markdown(md: str, images: dict[str, str]) -> str:
     """Make a page safe to split into blocks: pictures we really have, pipe tables, and blank lines
     around headings, pictures and tables (engines don't always write them)."""
-    # engines use the file name as alt text, which would end up as the caption
-    md = _IMAGE.sub(lambda m: f"![]({images[m[1]]})" if m[1] in images else "", md)
+    # engines use the file name as alt text, which would end up as the caption. A picture they didn't deliver stays as
+    # well, so that it is reported as missing
+    md = _IMAGE.sub(lambda m: f"![]({images.get(m[1], Path(m[1]).name)})", md)
     md = _TABLE.sub(lambda m: f"\n\n{html_table_to_pipe(m[0])}\n\n", md)
     out: list[str] = []
     previous, inside = "text", None  # inside: the delimiter that ends the open code fence or formula
@@ -224,8 +225,7 @@ def _append_page(blocks: list[Block], page: list[Block]) -> None:
     if blocks and page and blocks[-1].kind == page[0].kind == "text":
         before, after = blocks[-1], page[0]
         if after.md[:1].islower() and not re.search(r"[.!?:;]\W*$", before.md):
-            hyphenated = re.search(r"[a-z]-$", before.md)
-            before.md = before.md[:-1] + after.md if hyphenated else f"{before.md} {after.md}"
-            before.refresh()
+            before.go_on(after.md, after.source)
+            before.warning = before.warning or after.warning
             page = page[1:]
     blocks.extend(page)

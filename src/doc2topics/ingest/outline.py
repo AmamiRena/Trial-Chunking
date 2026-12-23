@@ -79,7 +79,7 @@ def apply_outline(blocks: list[Block], outline: list[OutlineEntry]) -> list[Bloc
     inserted: dict[int, list[Block]] = {}  # index of the block it goes before
     position = 0  # bookmarks are in reading order, so matches only move forward
     for e in [*open_before, *inside]:
-        heading = Block(kind="heading", md=e.title, level=e.level, page=max(e.page, first), pinned=True)
+        heading = Block(kind="heading", md=e.title, level=e.level, page=max(e.page, first), pinned=True, bookmark=e.page)
         start = next(i for i, b in enumerate(blocks) if (b.page or 0) >= heading.page)
         candidates = [
             (_similarity(b.md, e.title), -i)

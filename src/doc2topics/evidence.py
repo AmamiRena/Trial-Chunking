@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .ir import Block
 
-EXTRACTION_SCHEMA = 1  # part of every block id; raised when the readers describe the same source in another way
+EXTRACTION_SCHEMA = 2  # part of every block id; raised when the readers describe the same source in another way
 
 # whose words a block has
 SOURCE = "source"  # the document's
@@ -37,6 +37,9 @@ class Location:
     artifact: str | None = None  # name of the text whose lines are meant
     lines: tuple[int, int] | None = None  # first and last one
     derived: bool = False  # that text isn't the source itself but was made from it, by pandoc for example
+    chapter: str | None = None  # of an EPUB: its file and the id of the section in it, written like a link: "ch1.xhtml#intro"
+    part: tuple[int, int] | None = None  # which bytes of the original text are there; None = all of it
+    hyphen: bool = False  # the one at the end of this part only divided a word; the text that is shown goes on without it
 
     def as_dict(self) -> dict:
         out: dict = {} if self.page is None else {"page": self.page}
@@ -44,16 +47,25 @@ class Location:
             out |= {"box": list(self.box), "unit": "pt", "origin": "top_left"}
         if self.lines:
             out |= {"artifact": self.artifact, "lines": list(self.lines), "derived": self.derived}
+        if self.chapter:
+            out["chapter"] = self.chapter
+        if self.part:
+            out["source"] = list(self.part)
+        if self.hyphen:
+            out["hyphen_removed"] = True
         return out
 
     @classmethod
     def from_dict(cls, data: dict) -> Location:
-        box, lines = (tuple(data[k]) if data.get(k) else None for k in ("box", "lines"))
-        return cls(data.get("page"), box, data.get("artifact"), lines, data.get("derived", False))
+        box, lines, part = (tuple(data[k]) if data.get(k) else None for k in ("box", "lines", "source"))
+        found = data.get("page"), box, data.get("artifact"), lines, data.get("derived", False)
+        return cls(*found, data.get("chapter"), part, data.get("hyphen_removed", False))
 
     def key(self) -> list:
         """For the id. The name of the source file itself isn't part of it: renaming the file changes nothing."""
-        return ["lines", self.artifact if self.derived else "", self.lines] if self.lines else ["page", self.page, self.box]
+        if self.lines:
+            return ["lines", self.artifact if self.derived else "", self.lines]
+        return ["chapter", self.chapter] if self.chapter else ["page", self.page, self.box]
 
 
 @dataclass(frozen=True)
@@ -74,6 +86,20 @@ class Source:
     @classmethod
     def from_dict(cls, data: dict) -> Source:
         return cls(**{"text": "", **data, "locations": tuple(map(Location.from_dict, data["locations"]))})
+
+
+def joined(first: Source, second: Source, hyphen: bool = False) -> Source:
+    """One record for what was found in two places: both texts, each on lines of its own, and which of them is where.
+    ``hyphen``: the one at the end of the first text isn't shown."""
+    end = len(first.text.encode())
+    before = [replace(loc, part=loc.part or (0, end)) for loc in first.locations]
+    if hyphen and before:
+        before[-1] = replace(before[-1], hyphen=True)
+    after = []
+    for loc in second.locations:
+        a, b = loc.part or (0, len(second.text.encode()))
+        after.append(replace(loc, part=(end + 1 + a, end + 1 + b)))
+    return replace(first, text=f"{first.text}\n{second.text}", locations=(*before, *after))
 
 
 def digest(*parts) -> str:

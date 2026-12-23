@@ -8,8 +8,11 @@ One record per line for every block, in reading order:
     text              as it is shown; caption, asset, description: only if there is one. A description is a model's.
     original          as it was found, original_kind: what it was taken for; picture_sha256: of the original picture
     origin            whose words these are: see evidence.py
-    locations         where in the source: page, and box on it; or lines of a text. null = not known
-    quality           {"status": "unflagged"}, or "needs_review"
+    bookmark_page     heading: the PDF has a bookmark with these words, which leads to that page
+    locations         where in the source: page, and box on it; or lines of a text. null = not known. If there are several,
+                      ``source`` says which bytes of ``original`` are there, and ``hyphen_removed`` that ``text`` goes on
+                      without the hyphen at their end
+    quality           {"status": "unflagged"}, or "needs_review", with a ``reason`` from ir.WARNINGS if a reader saw one
     spans             where it is shown: bytes ``start`` up to ``end`` of ``file``. They are exactly the UTF-8 text of the
                       field ``part``. ``source``: which bytes of ``original`` that stands for; null for other fields
 
@@ -69,8 +72,9 @@ def _record(b: Block) -> dict:
         "original": s.text,
         "original_kind": s.kind,
         "origin": s.origin,
+        **({"bookmark_page": b.bookmark} if b.bookmark else {}),
         "locations": [loc.as_dict() for loc in s.locations] or None,
-        "quality": {"status": "needs_review" if b.suspect else "unflagged"},
+        "quality": {"status": "needs_review" if b.suspect or b.warning else "unflagged", **({"reason": b.warning} if b.warning else {})},
         "spans": [],
     }
 
@@ -81,7 +85,7 @@ def summary(blocks: list[Block]) -> dict:
         "blocks": len(blocks),
         "origins": dict(sorted(Counter(b.source.origin for b in blocks).items())),
         "without_location": sum(not b.source.locations for b in blocks),
-        "needs_review": [b.source.id for b in blocks if b.suspect],
+        "needs_review": [b.source.id for b in blocks if b.suspect or b.warning],
     }
 
 
@@ -128,8 +132,10 @@ def _block(r: dict) -> Block:
     locations = tuple(map(Location.from_dict, r["locations"] or ()))
     source = Source(r["original_kind"], r["original"], r.get("caption", ""), r.get("picture_sha256", ""), locations, r["origin"], r["block_id"])
     values = {name: r[name] for name in ("level", "asset", "caption", "description") if name in r}
-    page = next((loc.page for loc in locations if loc.page), None)
-    block = Block(r["kind"], r["text"], page=page, suspect=r["quality"]["status"] == "needs_review", source=source, **values)
+    page, warning = next((loc.page for loc in locations if loc.page), None), r["quality"].get("reason", "")
+    suspect = r["quality"]["status"] == "needs_review" and not warning
+    values |= {"page": page, "suspect": suspect, "warning": warning, "bookmark": r.get("bookmark_page")}
+    block = Block(r["kind"], r["text"], source=source, **values)
     if block.kind != "picture":
         block.md = r["text"]  # exactly, whatever Block tidies on creation
     return block

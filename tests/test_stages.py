@@ -5,10 +5,11 @@ import logging
 import threading
 import time
 from dataclasses import fields
+from types import SimpleNamespace
 
 import pypdfium2 as pdfium
 import pytest
-from docling_core.types.doc import BoundingBox, DocItemLabel, DoclingDocument, ProvenanceItem, Size
+from docling_core.types.doc import BoundingBox, CoordOrigin, DocItemLabel, DoclingDocument, ProvenanceItem, Size
 from PIL import Image
 from typer.testing import CliRunner
 
@@ -17,7 +18,7 @@ from doc2topics.bounded import run_bounded
 from doc2topics.cli import app
 from doc2topics.config import Config
 from doc2topics.enrich import captions
-from doc2topics.evidence import Location, Source
+from doc2topics.evidence import Location, Source, identify
 from doc2topics.ingest import docling_io, ocr
 from doc2topics.ingest.assets import AssetWriter
 from doc2topics.ir import Block, Topic
@@ -333,7 +334,7 @@ def filled(cls, **given):
     """An object with something other than the default in every field, so that none can be forgotten."""
     values = {}
     for f in fields(cls):
-        types = {"str": f"some {f.name}", "int": 3, "float": 1.5, "bool": True, "list[str]": ["a", "b"]}
+        types = {"str": f"some {f.name}", "int": 3, "float": 1.5, "bool": True, "list[str]": ["a", "b"], "tuple[int, int]": (2, 5)}
         values[f.name] = given[f.name] if f.name in given else types[f.type.removesuffix(" | None")]
     return cls(**values)
 
@@ -431,7 +432,7 @@ class FakeDocling:
         for n in range(first, last + 1):
             doc.add_page(page_no=n, size=Size(width=200, height=300))
             text = {4: "The price of the", 5: "bond falls."}.get(n, f"Page {n}.")
-            doc.add_text(DocItemLabel.TEXT, text, prov=ProvenanceItem(page_no=n, bbox=BoundingBox(l=0, t=9, r=9, b=0), charspan=(0, 1)))
+            doc.add_text(DocItemLabel.TEXT, text, prov=ProvenanceItem(page_no=n, bbox=BoundingBox(l=0, t=9, r=9, b=0), charspan=(0, len(text))))
         errors = [type("E", (), {"error_message": "bad page"})] if self.unreadable & set(range(first, last + 1)) else []
         return type("Result", (), {"document": doc, "errors": errors})()
 
@@ -456,6 +457,81 @@ def test_docling_reads_batches_and_joins_them(docling, tmp_path):
     assert texts(doc, tmp_path) == expected and sorted(doc.pages) == [3, 4, 5, 6, 7, 8]
     assert texts(docling_io.convert_cached(src, pdf, cache, 2), tmp_path) == expected
     assert len(docling.ranges) == 3 and not docling_io.parts_folder(cache).exists()
+
+
+class DoclingWithoutModels:
+    """Docling's own code puts the document together from what is given for each page as (label, text)."""
+
+    def __init__(self, pages):
+        self.pages = pages
+
+    def convert(self, src, page_range):
+        order = pytest.importorskip("docling.models.stages.reading_order.readingorder_model")  # elsewhere in other versions
+        from docling.datamodel.base_models import Cluster, FigureElement, TextElement
+
+        elements, pages = [], []
+        for n in range(page_range[0], page_range[1] + 1):
+            pages.append(SimpleNamespace(page_no=n, size=Size(width=200, height=300)))
+            for k, (label, text) in enumerate(self.pages.get(n, [("text", f"Page {n}.")])):
+                box = BoundingBox(l=20, t=20 + 30 * k, r=180, b=40 + 30 * k, coord_origin=CoordOrigin.TOPLEFT)
+                kind = FigureElement if label == "picture" else TextElement
+                elements.append(kind(label=label, id=k, page_no=n, text=text, cluster=Cluster(id=k, label=label, bbox=box)))
+        given = SimpleNamespace(file=src, document_hash=1)
+        result = SimpleNamespace(pages=pages, assembled=SimpleNamespace(elements=elements), input=given)
+        return SimpleNamespace(document=order.ReadingOrderModel(order.ReadingOrderOptions())(result), errors=[])
+
+
+CUT = {  # what stands on the pages from 5 on -> how it is shown, and on which pages
+    "word": ([[("text", "Falling rates raise the prepay-")], [("text", "ment rate.")]], [("Falling rates raise the prepayment rate.", [5, 6])]),
+    "name": ([[("text", "This is Black-")], [("text", "Scholes.")]], [("This is Black-Scholes.", [5, 6])]),
+    "soft hyphen": ([[("text", "the prepay\u00ad")], [("text", "ment rate.")]], [("the prepayment rate.", [5, 6])]),
+    "over a footnote": ([[("text", "It pays the coupon,"), ("footnote", "1 A note.")], [("page_header", "Bonds"), ("text", "Then it ends.")]],
+                        [("It pays the coupon, Then it ends.", [5, 6]), ("1 A note.", [5])]),
+    "over a picture": ([[("text", "Zürich says the")], [("picture", "")], [("text", "é is a letter.")]], [("Zürich says the é is a letter.", [5, 7])]),
+    "three pages": ([[("text", "one and")], [("text", "two and")], [("text", "three.")]], [("one and two and three.", [5, 6, 7])]),
+    "a new section": ([[("text", "one and")], [("section_header", "Two"), ("text", "two.")]], [("one and", [5]), ("Two", [6]), ("two.", [6])]),
+    "a new sentence": ([[("text", "It ends here.")], [("text", "new text.")]], [("It ends here.", [5]), ("new text.", [6])]),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", CUT)
+def test_the_size_of_the_batches_does_not_show(monkeypatch, tmp_path, case):
+    pages, expected = CUT[case]
+    fake = DoclingWithoutModels(dict(enumerate(pages, 5)))
+    monkeypatch.setattr(docling_io, "make_converter", lambda cfg: fake)
+    src, results = make_pdf(tmp_path / "a.pdf", 8), []
+    for size in (16, 1, 2):
+        cache = tmp_path / f"docling-{size}.json"
+        for _ in ("read", "stored"):
+            results.append(docling_io.docling_to_blocks(docling_io.convert_cached(src, Config().pdf, cache, size), AssetWriter(tmp_path)))
+            identify(results[-1], "0" * 64)
+    assert [(b.md, b.pages) for b in results[0] if b.md != f"Page {b.page}."] == expected
+    assert all(r == results[0] for r in results[1:])
+
+    whole = results[0][4].source  # and what was there before is still known
+    assert whole.text == "\n".join(text for page in pages for label, text in page if label == "text")[: len(whole.text)]
+    if len(expected[0][1]) > 1:
+        data, words = whole.text.encode(), [text for page in pages for label, text in page if label == "text"]
+        assert [data[slice(*loc.part)].decode() for loc in whole.locations] == words and all(loc.box for loc in whole.locations)
+    assert [loc.hyphen for loc in whole.locations][:1] == [case in ("word", "soft hyphen")]
+
+
+def test_joined_results_of_earlier_versions_are_put_right(docling, tmp_path):
+    """They kept the text of both parts, but the place of the first one only."""
+    src, cache = make_pdf(tmp_path / "a.pdf", 5), tmp_path / "docling-x.json"
+    new = docling_io.docling_to_blocks(docling_io.convert_cached(src, Config().pdf, cache, 4), AssetWriter(tmp_path))
+    doc = DoclingDocument.load_from_json(cache)
+    first, second = doc.texts[3], doc.texts[4]
+    before, after = "The price of the", "bond falls."
+    first.text, first.orig, first.prov, second.orig = f"{before} {after}", before, first.prov[:1], after
+    second.prov = [ProvenanceItem(page_no=5, bbox=BoundingBox(l=0, t=9, r=9, b=0), charspan=(0, len(after)))]
+    doc.save_as_json(cache)
+    cache.with_suffix(".version").write_text("2.73.1")
+
+    docling.ranges.clear()
+    old = docling_io.docling_to_blocks(docling_io.convert_cached(src, Config().pdf, cache, 4), AssetWriter(tmp_path))
+    assert old == new and docling.ranges == []
+    assert [b.pages for b in new] == [[1], [2], [3], [4, 5]] and docling_io.docling_version(cache) == "2.73.1"
 
 
 def test_docling_goes_on_after_the_last_finished_batch(docling, tmp_path):

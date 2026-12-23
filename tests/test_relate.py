@@ -416,7 +416,7 @@ def test_an_edited_topic_keeps_the_evidence_of_what_is_still_there(tmp_path, mon
     new = [records[i] for i in topic["blocks"][1:4]]
     assert [(r["kind"], r["text"], r["origin"]) for r in new] == [
         ("text", "The coupon is 0.5%.", "edited_markdown"),
-        ("picture", "![mine](https://example.com/a.png)", "edited_markdown"),
+        ("text", "![mine](https://example.com/a.png)", "edited_markdown"),
         ("heading", "My heading", "edited_markdown"),
     ]
     for r in new:  # their only source is the file itself
@@ -424,7 +424,10 @@ def test_an_edited_topic_keeps_the_evidence_of_what_is_still_there(tmp_path, mon
         first, last = place["lines"]
         assert place["artifact"] == "01-book.md" and "page" not in place
         assert r["original"] == "\n".join(lines[first - 1 : last]) == data[span["start"] : span["end"]].decode()
-    assert export.manifest["quality"] == {"blocks": 8, "origins": {"edited_markdown": 3, "source": 5}, "without_location": 0, "needs_review": []}
+    assert new[1]["quality"] == {"status": "needs_review", "reason": "missing_picture"}  # it is only on the web
+    assert export.manifest["quality"] == {
+        "blocks": 8, "origins": {"edited_markdown": 3, "source": 5}, "without_location": 0, "needs_review": [new[1]["block_id"]], "warnings": [],
+    }  # fmt: skip
 
     again = export.manifest["export_id"]
     relate_again(out, Config())

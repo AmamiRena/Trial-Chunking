@@ -1,11 +1,16 @@
 """Parents for PDFs whose headings all arrive at one level: bookmarks, font sizes, and the splits below them."""
 
+from dataclasses import replace
+
 import pytest
 
 from doc2topics.config import ChunkingConfig
+from doc2topics.evidence import Location, identify
 from doc2topics.ingest.docling_io import heading_size
 from doc2topics.ingest.outline import OutlineEntry, apply_outline, pdf_outline
 from doc2topics.ir import Block, Topic
+from doc2topics.render.blocks import BLOCKS_FILE, read_blocks
+from doc2topics.render.index import write_output
 from doc2topics.segment import segment
 from doc2topics.segment.semantic import merge_undersized, split_oversized
 from doc2topics.segment.structural import infer_heading_levels, size_ranks, split_at_subheadings
@@ -79,6 +84,26 @@ def test_detailed_topics_keep_chapter_and_section():
 def test_page_range_inside_a_chapter_still_names_it():
     blocks = apply_outline([T(page=52), H("Solution #5.2", 53), T(page=53)], OUTLINE)
     assert headings(blocks)[:2] == [(1, "Technical Interview"), (2, "Chapter 5: Probability")]
+
+
+def test_a_heading_from_a_bookmark_is_no_quotation(tmp_path):
+    """Whoever cites a block can tell what stands on the page and what was put in: here for a chapter that begins before
+    the first page read, and for one whose heading the layout model missed. A running head isn't there at all."""
+    found = [T(page=52), H("CHAPTER 5: PROBABILITY", 54), T(page=54), H("Statistics", 63), T(page=63), T(page=70)]
+    for b in found:
+        b.source = replace(b.source, locations=(Location(b.page),))
+    outline = [*OUTLINE, OutlineEntry(2, "Chapter 7: Models", 70)]
+    topics = segment(apply_outline(found, outline), ChunkingConfig(split_level=2, min_tokens=20), None, "Book")
+    identify([b for t in topics for b in t.blocks], "0" * 64)
+    write_output(topics, tmp_path, {"title": "Book"})
+    records = [r for r in read_blocks(tmp_path / BLOCKS_FILE) if r["kind"] == "heading"]
+    assert [(r["text"], r["original"], r["origin"], r["bookmark_page"], r["locations"]) for r in records] == [
+        ("Technical Interview", "Technical Interview", "bookmark", 45, None),
+        ("Chapter 5: Probability", "Chapter 5: Probability", "bookmark", 45, None),
+        ("Chapter 6: Statistics", "Statistics", "source", 63, [{"page": 63}]),
+        ("Chapter 7: Models", "Chapter 7: Models", "bookmark", 70, None),
+    ]
+    assert [(t.title, t.pages) for t in topics] == [("Chapter 5: Probability", (52, 54)), ("Chapter 6: Statistics", (63, 63)), ("Chapter 7: Models", (70, 70))]
 
 
 def test_chapter_that_ended_before_the_page_range_is_not_named():

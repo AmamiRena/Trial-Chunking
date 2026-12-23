@@ -40,7 +40,7 @@ STAGES = {  # in order; the names are shown to the user
     "render": "Writing topic files",
     "relate": "Linking topics",
 }
-VERSIONS = {**dict.fromkeys(STAGES, 1), "read": 2, "segment": 3}  # raise one when its stage's code changes results, so stored ones are redone
+VERSIONS = {**dict.fromkeys(STAGES, 1), "read": 3, "segment": 3}  # raise one when its stage's code changes results, so stored ones are redone
 
 _BOOKKEEPING = {"record.json", "log.txt"}
 
@@ -262,7 +262,7 @@ def link_assets(source: Path, target: Path) -> None:
             shutil.copy2(picture, new)
 
 
-_FIELDS = ("kind", "md", "level", "page", "asset", "caption", "description", "size", "pinned", "guessed", "suspect")
+_FIELDS = ("kind", "md", "level", "page", "asset", "caption", "description", "size", "pinned", "bookmark", "guessed", "suspect", "warning")
 _DEFAULTS = Block(kind="", md="")
 
 
