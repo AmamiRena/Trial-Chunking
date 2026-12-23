@@ -61,6 +61,7 @@ SECTIONS: list[dict] = [
         "fields": [
             _f("embeddings.provider", "Provider", "choice", "“none” uses headings and size limits only.", options=EMBEDDING_PROVIDERS),
             _f("embeddings.model", "Model", "text", "Leave empty for the provider's default.", provider="embeddings.provider", defaults=EMBEDDING_DEFAULTS),
+            _f("embeddings.piece_tokens", "Longest text for the model (tokens)", "int", "Longer passages are read in pieces of this size.", min=50),
         ],
     },
     {

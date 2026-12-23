@@ -248,26 +248,10 @@ def test_similar_needs_enough_topics():
 def test_pieces_cover_the_topic_without_generated_descriptions():
     t = topic("Big", *(T(f"para{i} " + "word " * 100) for i in range(8)),
               Block(kind="picture", md="", caption="Yield curve", description="a generated chart", asset="a.png"))
-    ps = pieces(t, 300)
+    ps = [w.text for w in pieces(t, 300)]
     assert len(ps) > 2 and all(sum(f"para{i} " in p for p in ps) == 1 for i in range(8))
     assert "Yield curve" in ps[-1] and "generated" not in " ".join(ps)
-    assert pieces(Topic("Untitled part", [], [T("body")]), 300) == ["Untitled part\nbody"]
-
-
-def test_vectors_are_cached(fake_embedder, tmp_path):
-    calls = []
-
-    def embed(texts):
-        calls.append(len(texts))
-        return fake_embedder.embed_documents(texts)
-
-    topics = [topic("Alpha", T("alpha alpha")), topic("Beta", T("beta"))]
-    first = topic_vectors(topics, embed, tmp_path / "v.npz", 300)
-    assert np.allclose(first, topic_vectors(topics, embed, tmp_path / "v.npz", 300)) and calls == [2]
-    topic_vectors([*topics, topic("Gamma", T("gamma"))], embed, tmp_path / "v.npz", 300)
-    assert calls == [2, 1]  # only the new text
-    (tmp_path / "v.npz").write_bytes(b"broken")
-    assert np.allclose(first, topic_vectors(topics, embed, tmp_path / "v.npz", 300))
+    assert [w.text for w in pieces(Topic("Untitled part", [], [T("body")]), 300)] == ["Untitled part\nbody"]
 
 
 # --- configuration -----------------------------------------------------------------------------
@@ -487,6 +471,48 @@ def test_relate_reuses_the_vectors_of_convert(fake_embedder, tmp_path, monkeypat
 
     assert CliRunner().invoke(app, ["relate", str(out), "--embeddings", "none"]).exit_code == 0
     assert not edges(json.loads((out / "graph.json").read_text()), "similar")
+
+
+def test_only_new_texts_are_embedded(fake_embedder, tmp_path, monkeypatch, available):
+    requests = []
+
+    class Provider:
+        def __init__(self, cfg):
+            self.name = cfg.model_name
+
+        def embed_documents(self, texts):
+            if self.name == "gone":
+                raise ConnectionError("no answer")
+            requests.append((self.name, texts))
+            return fake_embedder.embed_documents(texts)
+
+    monkeypatch.setattr("doc2topics.segment.embeddings.make_embeddings", Provider)
+    src, out = tmp_path / "book.md", tmp_path / "out"
+    parts = [f"# Part {i}\n\n" + "\n\n".join(f"{w}{k} " * 90 for k in range(3)) for i, w in enumerate(["alpha", "beta", "gamma"] * 3)]
+    src.write_text("\n\n".join(parts))
+
+    def config(model="first"):
+        return Config.load(None, embeddings={"provider": "openai", "model": model}, chunking={"min_tokens": 10}, relate={"similar_piece_tokens": 200})
+
+    convert(src, out, config())
+    assert len(requests) == 1 and len(requests[0][1]) == 9 + 2 * 3  # of 27 pieces, those without a title are there three times
+    first = json.loads((out / "graph.json").read_text())
+    requests.clear()
+    assert relate_again(out, config()) == first and not requests
+
+    edited = out / "04-part-3.md"
+    edited.write_text(edited.read_text().replace("alpha1 alpha1", "changed alpha1", 1))
+    relate_again(out, config())
+    ((_, texts),) = requests
+    assert len(texts) == 1 and texts[0].startswith("changed alpha1")  # the pieces around it are the same as before
+
+    requests.clear()
+    with pytest.raises(ConnectionError):
+        relate_again(out, config("gone"))
+    before = (out / "graph.json").read_bytes()
+    relate_again(out, config("second"))
+    assert [(name, len(texts)) for name, texts in requests] == [("second", 16)]  # all of them, and the edited one
+    assert json.loads(before)["edges"] and relate_again(out, config()) and len(requests) == 1  # and back, for nothing
 
 
 def test_missing_api_key_is_a_short_message_and_keeps_the_map(tmp_path, monkeypatch):

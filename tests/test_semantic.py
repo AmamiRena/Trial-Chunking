@@ -15,6 +15,10 @@ def para(word, n=60):
     return T(" ".join([word] * n))
 
 
+def text_of(topic):
+    return "\n".join(b.plain for b in topic.blocks)
+
+
 def test_atomic_blocks_glue_to_their_paragraph():
     blocks = [
         Block(kind="heading", md="Pricing", level=2),
@@ -161,7 +165,7 @@ def test_every_block_stays_once_and_in_order(fake_embedder, caplog):
     ]  # fmt: skip
     pieces = split_oversized(Topic("Mixed", ["Bonds"], blocks, chapter=3), fake_embedder, ChunkingConfig(max_tokens=250, min_tokens=40))
     assert [id(b) for p in pieces for b in p.blocks] == [id(b) for b in blocks]
-    assert not any("alpha" in p.plain and "beta" in p.plain for p in pieces)  # cut where the subject changes
+    assert not any("alpha" in text_of(p) and "beta" in text_of(p) for p in pieces)  # cut where the subject changes
     assert {p.chapter for p in pieces} == {3} and [u for p in pieces for u in make_units(p.blocks)] == make_units(blocks)
     too_long = [p for p in pieces if p.tokens > 250]
     assert len(too_long) == 1 and f"{too_long[0].title!r} stays at {too_long[0].tokens} tokens" in caplog.text
@@ -234,7 +238,7 @@ def test_only_open_decisions_are_embedded(fake_embedder):
 
     some = topics((["A"], "gamma", 100), (["A"], "alpha", 100), (["A"], "beta", 5), (["A"], "beta", 100), (["A"], "gamma", 100))
     merged = merge_undersized(some, asked, cfg)
-    assert [t.title for t in merged] == ["0", "1", "3", "4"] and asked.requests == [[t.plain for t in some[1:4]]]
+    assert [t.title for t in merged] == ["0", "1", "3", "4"] and asked.requests == [[text_of(t) for t in some[1:4]]]
 
 
 def test_joined_topics_ask_for_nothing_twice(fake_embedder):
@@ -243,5 +247,5 @@ def test_joined_topics_ask_for_nothing_twice(fake_embedder):
     asked = Recording(fake_embedder)
     merged = merge_undersized(topics, asked, ChunkingConfig(min_tokens=20, max_tokens=40))
     texts = [t for request in asked.requests for t in request]
-    assert len(texts) == len(set(texts)) and set(texts) <= {t.plain for t in topics}
+    assert len(texts) == len(set(texts)) and set(texts) <= {text_of(t) for t in topics}
     assert [b for t in merged for b in t.blocks] == [b for t in topics for b in t.blocks]

@@ -40,7 +40,7 @@ STAGES = {  # in order; the names are shown to the user
     "render": "Writing topic files",
     "relate": "Linking topics",
 }
-VERSIONS = {**dict.fromkeys(STAGES, 1), "read": 3, "formulas": 2, "captions": 2, "segment": 3}  # raise one when its stage's code changes results, so stored ones are redone
+VERSIONS = {**dict.fromkeys(STAGES, 1), "read": 3, "formulas": 2, "captions": 2, "segment": 4, "relate": 2}  # raise one when its stage's code changes results, so stored ones are redone
 
 _BOOKKEEPING = {"record.json", "log.txt"}
 

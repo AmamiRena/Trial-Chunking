@@ -21,6 +21,7 @@ from .ingest.pages import PageRangeError, ReadingError
 from .publish import PublishError, resolve_export
 from .render.markdown import slugify
 from .requirements_check import RequirementError
+from .segment.embeddings import EmbeddingError
 from .stages import STAGES, StageStore
 
 app = typer.Typer(
@@ -42,7 +43,7 @@ def _errors_as_message():
     except RequirementError as e:
         keys = "Set the key in this terminal, or choose" if any(m.kind == "key" for m in e.missing) else "Or choose"
         raise _fail(f"{e}. {keys} another provider, e.g. --embeddings none.") from None
-    except (OcrError, PageRangeError, ReadingError, PublishError) as e:
+    except (OcrError, PageRangeError, ReadingError, EmbeddingError, PublishError) as e:
         raise _fail(str(e)) from None
 
 

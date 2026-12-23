@@ -239,7 +239,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
     store.start_run()
     suffix = src.suffix.lower()
     requests = cfg.resources.max_requests
-    embedder = lazy_embeddings(cfg.embeddings)
+    embedder = lazy_embeddings(cfg.embeddings, cache)
 
     def read(folder: Path) -> Outcome:
         warnings: list[dict] = []
@@ -337,7 +337,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
 
     on_stage(STAGES["segment"])
     title = load_stored_blocks(latest.folder)[1] or src.stem.replace("_", " ").replace("-", " ").strip()
-    embeddings = {"provider": cfg.embeddings.provider, "model": cfg.embeddings.model_name}
+    embeddings = {"provider": cfg.embeddings.provider, "model": cfg.embeddings.model_name, "piece_tokens": cfg.embeddings.piece_tokens}
     chunking = {**cfg.chunking.model_dump(), "embeddings": embeddings, "title": title, "token_counter": token_counter()}
     latest = store.run("segment", chunking, latest.digest, split)
     if done("segment"):
@@ -365,11 +365,12 @@ def relate_again(out_dir: str | Path, cfg: Config | None = None) -> dict:
     Topics that were edited by hand are taken as they are now and become part of the new version.
     """
     out_dir, cfg = Path(out_dir), cfg or Config()
+    cache = out_dir / ".cache"
     graph: dict = {}
     _published(out_dir)  # before anything is created there
 
     def relate(folder: Path) -> Outcome:
-        graph.update(write_graph(topics, folder, manifest, cfg, out_dir / ".cache", lazy_embeddings(cfg.embeddings)))
+        graph.update(write_graph(topics, folder, manifest, cfg, cache, lazy_embeddings(cfg.embeddings, cache)))
         return _relate_outcome(graph)
 
     with log_scope(), output_lock(out_dir):
@@ -377,7 +378,7 @@ def relate_again(out_dir: str | Path, cfg: Config | None = None) -> dict:
         with begin_export(out_dir) as draft:
             manifest, topics = _copy_with_edits(out_dir, draft)
             files = digest_of([draft / BLOCKS_FILE], draft)
-            result = StageStore(out_dir / ".cache").run("relate", _relate_settings(cfg), f"files {files}", relate, reuse=False)
+            result = StageStore(cache).run("relate", _relate_settings(cfg), f"files {files}", relate, reuse=False)
             shutil.copy2(result.folder / GRAPH_FILE, draft)
             commit_export(out_dir, draft)
     return graph

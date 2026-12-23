@@ -49,8 +49,9 @@ def _kind(path: Path) -> tuple[str, str, bool] | None:
         return "Repaired formulas", _answers(path), True
     if name == "captions.json":
         return "Picture descriptions", _answers(path), True
-    if name.startswith("vectors-"):
-        return "Embeddings", name.removeprefix("vectors-").removesuffix(".npz"), not name.startswith("vectors-local")
+    if name.startswith("vectors-") and path.suffix in (".sqlite", ".npz"):
+        earlier = ", from an earlier version" if path.suffix == ".npz" else ""
+        return "Embeddings", path.stem.removeprefix("vectors-") + earlier, not name.startswith("vectors-local")
     if name.startswith("terms-"):
         return "Terms found by the term model", "", False
     return None

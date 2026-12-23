@@ -102,10 +102,10 @@ class Block:
 
     @property
     def plain(self) -> str:
-        """Text used for embeddings (no image markup, truncated tables)."""
-        if self.kind == "picture":
-            return f"{self.caption} {self.description}".strip()
-        return self.md[:2000]
+        """All its words, for models that compare texts: a caption goes with its table or picture, and there is no image
+        markup. The description of a picture isn't part of it, as a model wrote that."""
+        caption = self.caption if self.kind in ("picture", "table") else ""
+        return "\n".join(filter(None, (caption, "" if self.kind == "picture" else self.md)))
 
     def refresh(self) -> None:
         if self.kind in ("heading", "text", "list"):
@@ -191,7 +191,3 @@ class Topic:
     def pages(self) -> tuple[int, int] | None:
         ps = [p for b in self.blocks for p in b.pages]
         return (min(ps), max(ps)) if ps else None
-
-    @property
-    def plain(self) -> str:
-        return "\n".join(b.plain for b in self.blocks)

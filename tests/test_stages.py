@@ -194,6 +194,39 @@ def test_one_decision_only_embeds_its_own_texts(tmp_path, provider, available):
     assert provider.built == ["openai"] and [[t.split()[0] for t in texts] for texts in provider.asked] == [["Bonds", "Detail", "Loans"]]
 
 
+def test_embedding_goes_on_after_the_last_answer(tmp_path, provider, available, monkeypatch, fake_embedder):
+    """Every answer may have been paid for, so each is stored at once, also in a stage that fails."""
+    monkeypatch.setattr("doc2topics.segment.embeddings.MAX_TEXTS", 4)
+    src = tmp_path / "notes.md"
+    src.write_text("# Bonds\n\n" + "\n\n".join(f"{word}{i} " * 40 for word in ("alpha", "beta") for i in range(5)))
+    cfg = Config.load(None, embeddings={"provider": "openai"}, relate={"similarity": False}, chunking={"max_tokens": 600, "min_tokens": 50})
+    answer = provider.embed_documents
+
+    def twice(self, texts):
+        if len(provider.asked) == 2:
+            raise ConnectionError("no answer")
+        return answer(self, texts)
+
+    with monkeypatch.context() as m:
+        m.setattr(provider, "embed_documents", twice)
+        with pytest.raises(ConnectionError):
+            convert(src, tmp_path / "out", cfg)
+    assert [len(texts) for texts in provider.asked] == [4, 4]
+    topics = convert(src, tmp_path / "out", cfg)["topics"]
+    assert [len(texts) for texts in provider.asked] == [4, 4, 2] and len({t for texts in provider.asked for t in texts}) == 10
+    fresh = convert(src, tmp_path / "fresh", cfg)["topics"]
+    assert topics == fresh and len(topics) == 2 and topics[1]["split_reason"] == "topic_shift"
+
+
+def test_how_much_a_model_reads_is_part_of_the_result(book, provider, available):
+    options = dict(embeddings={"provider": "openai"}, relate={"similarity": False}, chunking={"max_tokens": 200, "min_tokens": 20})
+    book.convert(**options)
+    book.convert(**options)
+    assert book.status()["segment"] == "reused"
+    book.convert(**options | {"embeddings": {"provider": "openai", "piece_tokens": 50}})
+    assert book.status()["segment"] == "done" and book.status()["captions"] == "reused"
+
+
 # -- failures and logs
 
 

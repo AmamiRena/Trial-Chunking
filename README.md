@@ -54,6 +54,8 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
 - **Gaps are named**: pages that could not be read, pictures without a description and formulas that may be garbled are
   listed with the result. A conversion with missing pages never replaces a complete one
   ([details](#how-far-the-result-can-be-trusted)).
+- **Comparisons read to the end**: a long paragraph or table used to be compared by its first 2,000 characters. Now
+  embedding models get all of it, in pieces they can read, and no text twice ([details](#what-embedding-models-read)).
 - **Chapters stay apart**: short chapters are no longer merged, even if they have the same title, and evenly mixed text
   is cut into even pieces. An embedding model is only loaded if a decision depends on it.
 - **Independent stages**: every step stores its output and its log, and is only done again when its input or its
@@ -97,6 +99,9 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
 6. **Relate**: link the topics to each other in `graph.json` (see below).
 7. **Publish** all of it in one step ([details](#output-folder)).
 
+In `src/doc2topics/segment/`: `structural.py` (headings), `semantic.py` (splits and merges), `windows.py` (what a model
+gets to read), `embeddings.py` and `vector_cache.py` (asking for vectors and keeping them).
+
 Providers are pluggable through config (LangChain `Embeddings` / chat models): embeddings
 `none | local | openai | voyage | openrouter`, picture captions `none | local | anthropic | openai | openrouter`.
 
@@ -136,6 +141,27 @@ Answers of OCR engines and models are kept separately in `.cache/` (`ocr-*`, `do
 `formulas.json`, `vectors-*`), so doing a stage again doesn't ask, or pay, for them twice. An answer about a picture only
 counts for the same picture, provider, model, prompt and length. Those of earlier versions are still used; if it isn't
 certain what some of them belong to, the log says how many are asked for again.
+
+### What embedding models read
+
+Embeddings help to decide where a long section is split, which neighbour a short one joins, and which topics are `similar`.
+
+- The model gets everything the passages say, in pieces of at most `embeddings.piece_tokens` (for `similar` links:
+  `relate.similar_piece_tokens`): whole paragraphs if they fit, else sentences, rows of a table below its repeated header,
+  or words. The topic files aren't affected. Captions are part of it; descriptions of pictures, which a model wrote,
+  only help to split.
+- If the model reads less than that, the pieces are divided again. Local models say how much they read. Online, the
+  provider's error does, and the log tells you to choose smaller pieces.
+- The vectors of several pieces are averaged by their tokens, without what is repeated. A passage without any text is no
+  sign for or against a split or a link.
+- Vectors are stored in `.cache/vectors-<provider>-<model>.sqlite` as soon as they arrive, also when the run fails
+  later, and found again by the exact text. So after an edit, or with other settings, only new texts are sent. Every
+  model has its own file, and after an update of a local model it is filled anew.
+- An answer that can't be right (a vector is missing, or contains something that is no number) isn't stored, and the stage
+  stops with an error.
+
+Vectors of earlier versions (`vectors-*.npz`) still serve where the text is the same. As longer texts are divided in another
+way now, about half of a document is embedded once more when it is converted again; after that nothing is.
 
 ### Reading Markdown and EPUB
 
@@ -502,7 +528,7 @@ All under `relate:` in `config.yaml`. A setting left out or empty keeps its defa
 | `similar_percentile` | `90` | keep pairs scoring above this share of all pairs; higher = fewer, closer links |
 | `similar_min_score` | `0` | also drop `similar` links scoring below this |
 | `similar_min_topics` | `6` | no `similar` links in documents with fewer topics (at least 3) |
-| `similar_piece_tokens` | `300` | size of the pieces that are embedded; changing it embeds the document again |
+| `similar_piece_tokens` | `300` | longest text the embedding model gets at once when topics are compared; changing it embeds the document again |
 | `confidence.formula`, `.heading`, `.label`, `.prose`, `.abbreviation` | `0.95`, `0.85`, `0.8`, `0.75`, `0.6` | trust in each way of defining a term; the highest wins, `0` rejects it |
 | `confidence.mention` | `0.4` | trust in a term found by `term_model`; `0` rejects it |
 | `confidence.reference`, `.embedding` | `0.95`, `0.5` | value written on `references` and `similar` links |

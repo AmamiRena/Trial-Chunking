@@ -2,7 +2,7 @@
 
 Splitting works on *units* (a paragraph plus any table/formula/picture glued to it), never on
 sentences, so atomic blocks can't be cut. Without an embedder, or where its vectors say nothing, splits
-fall back to token balance. Texts are only embedded where the result decides something.
+fall back to token balance. Texts are only embedded where the result decides something, and then all of them (see windows.py).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from langchain_core.embeddings import Embeddings
 
 from ..config import ChunkingConfig
 from ..ir import Block, Topic
+from .windows import PIECE_TOKENS, SPLIT, unit_rows, weighted_sums, windows
 
 log = logging.getLogger(__name__)
 
@@ -41,23 +42,24 @@ def make_units(blocks: list[Block]) -> list[list[Block]]:
     return units
 
 
-def _embed(embedder: Embeddings, texts: list[str]) -> np.ndarray:
-    vecs = np.asarray(embedder.embed_documents([t or " " for t in texts]), dtype=float)
-    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
-    return vecs / np.where(norms == 0, 1, norms)
+def _sums(embedder: Embeddings, passages: list[list[list[Block]]]) -> np.ndarray:
+    """For each passage (some units) what weighted_sums makes of it."""
+    budget = getattr(embedder, "piece_tokens", PIECE_TOKENS)
+    return weighted_sums(embedder, [windows(units, budget, SPLIT) for units in passages])
 
 
 def boundary_distances(units: list[list[Block]], embedder: Embeddings | None, window: int = 2) -> np.ndarray:
-    """Cosine distance across each boundary, comparing `window` units on either side."""
+    """Cosine distance across each boundary, comparing `window` units on either side. Where one side has nothing to go by
+    (only pictures without a caption, say), it is the median of the others: no sign of a change, and none against it."""
     n = len(units)
     if embedder is None or n < 3:  # a single boundary leaves nothing to compare
         return np.zeros(max(n - 1, 0))
-    vecs = _embed(embedder, [" ".join(b.plain for b in u) for u in units])
-    dists = np.empty(n - 1)
-    for i in range(n - 1):
-        left = vecs[max(0, i - window + 1) : i + 1].mean(axis=0)
-        right = vecs[i + 1 : i + 1 + window].mean(axis=0)
-        dists[i] = 1 - left @ right / (np.linalg.norm(left) * np.linalg.norm(right) or 1)
+    sums = _sums(embedder, [[u] for u in units])
+    left = unit_rows(np.stack([sums[max(0, i - window) : i].sum(axis=0) for i in range(1, n)]))
+    right = unit_rows(np.stack([sums[i : i + window].sum(axis=0) for i in range(1, n)]))
+    dists = 1 - (left * right).sum(axis=1)
+    known = left.any(axis=1) & right.any(axis=1)
+    dists[~known] = np.median(dists[known]) if known.any() else 0
     return dists
 
 
@@ -189,9 +191,9 @@ def merge_undersized(topics: list[Topic], embedder: Embeddings | None, cfg: Chun
 
     Chapters and bookmarks are never crossed; a topic without a neighbour it may join stays small.
     """
-    topics = list(topics)
-    made_of = [[t] for t in topics]  # the topics each one was joined from
-    known: dict[str, np.ndarray] = {}  # text -> unit vector
+    given, topics = topics, list(topics)
+    made_of = [[k] for k in range(len(topics))]  # the given ones that each topic was joined from
+    known: dict[int, np.ndarray] = {}  # what _sums makes of them
 
     def options(i: int) -> tuple[list[int], bool]:
         """The neighbours topic i may join, and whether they have the same parent. Those count before any other."""
@@ -207,20 +209,19 @@ def merge_undersized(topics: list[Topic], embedder: Embeddings | None, cfg: Chun
         return embedder is not None and len(found) > (1 if related else 0)
 
     def embed(members: list[int]) -> None:
-        texts = dict.fromkeys(t.plain for k in members for t in made_of[k])
-        if missing := [text for text in texts if text not in known]:
-            known.update(zip(missing, _embed(embedder, missing)))
+        if missing := [m for k in members for m in made_of[k] if m not in known]:
+            known.update(zip(missing, _sums(embedder, [make_units(given[m].blocks) for m in missing])))
 
-    def vector(k: int) -> np.ndarray:
-        """Of everything a topic is made of, by size; so it doesn't matter in which order it was joined."""
-        total = sum(t.tokens * known[t.plain] for t in made_of[k])
-        return total / (np.linalg.norm(total) or 1)
+    def similarity(a: int, b: int) -> float:
+        """Of everything two topics are made of; so it doesn't matter in which order they were joined."""
+        one, other = (unit_rows(sum(known[m] for m in made_of[k])) for k in (a, b))
+        return round(float((one * other).sum()), 6)
 
     def choose(i: int) -> int | None:
         found, related = options(i)
         if by_subject(found, related):
             embed([i, *found])
-            score = {j: round(float(vector(i) @ vector(j)), 6) for j in found}
+            score = {j: similarity(i, j) for j in found}
             found = [j for j in found if related or score[j] >= cfg.merge_similarity]
             return max(found, key=lambda j: (score[j], j), default=None)
         return max(found, default=None)

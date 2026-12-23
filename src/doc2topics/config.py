@@ -63,6 +63,7 @@ class _Section(BaseModel):
 class EmbeddingsConfig(_Section):
     provider: Literal["local", "openai", "voyage", "openrouter", "none"] = "none"  # none = headings and sizes only
     model: str | None = None  # None -> provider default
+    piece_tokens: int = Field(300, ge=50)  # longest text the model gets at once; longer passages are read in pieces
 
     @property
     def model_name(self) -> str:
@@ -174,7 +175,7 @@ class RelateConfig(_StrictSection):
     similar_percentile: float = Field(90, ge=0, le=100)  # keep pairs scoring above this share of all pairs
     similar_min_score: _Score = 0.0  # drop links scoring below this, whatever their percentile
     similar_min_topics: int = Field(6, ge=3)  # with fewer, the mean vector and the percentile mean nothing
-    similar_piece_tokens: int = Field(300, ge=50)  # topics are embedded in pieces: small models read only 512 tokens
+    similar_piece_tokens: int = Field(300, ge=50)  # as embeddings.piece_tokens, when whole topics are compared
 
     confidence: ConfidenceConfig = ConfidenceConfig()
 

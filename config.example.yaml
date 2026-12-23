@@ -7,6 +7,7 @@
 embeddings:                # compares passages by meaning, to split, merge and link topics
   provider: none           # none (= headings + token limits only) | local | openai | voyage | openrouter
   model:                   # empty = provider default: BAAI/bge-small-en-v1.5 | text-embedding-3-small | voyage-3 | openai/text-embedding-3-small
+  piece_tokens: 300        # longest text the model gets at once; longer passages are read in pieces (small models read only 512 tokens)
 
 vlm:                       # picture descriptions for text-only LLM readers
   provider: none           # none | local | anthropic | openai | openrouter
@@ -54,7 +55,7 @@ relate:                    # relationship map between topics (graph.json); rebui
   similar_percentile: 90   # keep pairs scoring above this share of all pairs; higher = fewer, closer links
   similar_min_score: 0     # also drop links scoring below this (0-1), e.g. 0.1
   similar_min_topics: 6    # no similar links in documents with fewer topics
-  similar_piece_tokens: 300  # topics are embedded in pieces of this size; changing it re-embeds the document
+  similar_piece_tokens: 300  # as embeddings.piece_tokens, when topics are compared; changing it re-embeds the document
 
   # trust in each kind of evidence (0-1), written on the links; the best-trusted definition of a term wins
   confidence:
