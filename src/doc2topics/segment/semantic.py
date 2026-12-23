@@ -78,8 +78,8 @@ def _shifts(dists: np.ndarray, prefix: np.ndarray, percentile: float) -> list[in
     return sorted(peaks, key=lambda i: -round(dists[i] / _FLAT))  # stable: equal ones stay in reading order
 
 
-def partition(sizes: list[int], dists: np.ndarray, cfg: ChunkingConfig, semantic: bool) -> list[tuple[int, int]]:
-    """Return [lo, hi) unit ranges with every range <= max_tokens where possible."""
+def partition(sizes: list[int], dists: np.ndarray, cfg: ChunkingConfig, semantic: bool) -> list[tuple[int, int, str]]:
+    """Return [lo, hi) unit ranges with every range <= max_tokens where possible, and why each begins there."""
     n = len(sizes)
     prefix = np.concatenate([[0], np.cumsum(sizes)])
     flat = not semantic or n < 3 or float(np.ptp(dists)) < _FLAT
@@ -90,6 +90,8 @@ def partition(sizes: list[int], dists: np.ndarray, cfg: ChunkingConfig, semantic
         with_cut = sorted([*edges, i + 1])
         if min(prefix[b] - prefix[a] for a, b in zip(with_cut, with_cut[1:])) >= cfg.min_tokens:
             edges = with_cut
+
+    shifts = {*edges}
 
     # 2) bisect anything still too large at its best boundary; the first of equal ones
     def bisect(lo: int, hi: int) -> list[tuple[int, int]]:
@@ -105,7 +107,8 @@ def partition(sizes: list[int], dists: np.ndarray, cfg: ChunkingConfig, semantic
         best = max(range(lo, hi - 1), key=score)
         return bisect(lo, best + 1) + bisect(best + 1, hi)
 
-    return [r for a, b in zip(edges, edges[1:]) for r in bisect(a, b)]
+    ranges = [r for a, b in zip(edges, edges[1:]) for r in bisect(a, b)]
+    return [(a, b, "topic_shift" if a in shifts else "size") for a, b in ranges]
 
 
 def _piece_title(blocks: list[Block], open_headings: list[Block]) -> tuple[str, list[str]] | None:
@@ -137,24 +140,32 @@ def split_oversized(topic: Topic, embedder: Embeddings | None, cfg: ChunkingConf
     units = make_units(topic.blocks)
     if len(units) == 1:
         log.warning("Topic %r is %d tokens but cannot be split (single atomic unit)", topic.title, topic.tokens)
-        return [topic]
+        return [replace(topic, oversize_reason=_oversize_reason(topic.blocks, cfg))]
     dists = boundary_distances(units, embedder)
     ranges = partition([sum(b.tokens for b in u) for u in units], dists, cfg, semantic=embedder is not None)
     pieces = []
-    for k, (lo, hi) in enumerate(ranges, start=1):
+    for k, (lo, hi, reason) in enumerate(ranges, start=1):
+        reason = reason if k > 1 else topic.split_reason
         blocks = [b for u in units[lo:hi] for b in u]
         sub = _piece_title(blocks, _open_headings([b for u in units[:lo] for b in u])) if k > 1 else None
         if sub:  # a sub-heading of the section: keep the section and all headings between in the breadcrumb
             title, above = sub
             above = above[1:] if above and above[0] == topic.title else above
-            pieces.append(replace(topic, title=title, path=[*topic.path, topic.title, *above], blocks=blocks))
+            pieces.append(replace(topic, title=title, path=[*topic.path, topic.title, *above], blocks=blocks, split_reason=reason))
         else:
             title = topic.title if k == 1 else f"{topic.title} (part {k})"
-            pieces.append(replace(topic, title=title, path=list(topic.path), blocks=blocks))
+            pieces.append(replace(topic, title=title, path=list(topic.path), blocks=blocks, split_reason=reason))
     for p in pieces:
         if p.tokens > cfg.max_tokens:
+            p.oversize_reason = _oversize_reason(p.blocks, cfg)
             log.warning("Topic %r stays at %d tokens (atomic content exceeds max_tokens)", p.title, p.tokens)
     return pieces
+
+
+def _oversize_reason(blocks: list[Block], cfg: ChunkingConfig) -> str:
+    """What can't be cut: one block that is too long by itself, or several that belong together."""
+    largest = max(blocks, key=lambda b: b.tokens)
+    return f"long_{largest.kind}" if largest.tokens > cfg.max_tokens else "kept_together"
 
 
 def _is_bare(topic: Topic) -> bool:
@@ -227,7 +238,7 @@ def merge_undersized(topics: list[Topic], embedder: Embeddings | None, cfg: Chun
             continue
         a, b = sorted((i, j))
         # the absorbing topic keeps its title and path
-        topics[a : b + 1] = [replace(topics[j], blocks=topics[a].blocks + topics[b].blocks)]
+        topics[a : b + 1] = [replace(topics[j], blocks=topics[a].blocks + topics[b].blocks, split_reason=topics[a].split_reason)]
         made_of[a : b + 1] = [made_of[a] + made_of[b]]
         i = max(a - 1, 0)  # the merged topic may still be small, or now absorb a neighbour
     return topics

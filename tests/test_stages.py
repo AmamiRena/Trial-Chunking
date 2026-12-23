@@ -4,6 +4,7 @@ import json
 import logging
 import threading
 import time
+from dataclasses import fields
 
 import pypdfium2 as pdfium
 import pytest
@@ -11,15 +12,17 @@ from docling_core.types.doc import BoundingBox, DocItemLabel, DoclingDocument, P
 from PIL import Image
 from typer.testing import CliRunner
 
+from doc2topics import ir
 from doc2topics.bounded import run_bounded
 from doc2topics.cli import app
 from doc2topics.config import Config
 from doc2topics.enrich import captions
+from doc2topics.evidence import Location, Source
 from doc2topics.ingest import docling_io, ocr
 from doc2topics.ingest.assets import AssetWriter
 from doc2topics.ir import Block, Topic
 from doc2topics.pipeline import convert
-from doc2topics.publish import OutputConflict
+from doc2topics.publish import OutputConflict, resolve_export
 from doc2topics.stages import Outcome, StageStore, load_blocks, load_topics, save_blocks, save_topics
 
 
@@ -177,12 +180,6 @@ def test_one_decision_only_embeds_its_own_texts(tmp_path, provider, available):
     assert provider.built == ["openai"] and [[t.split()[0] for t in texts] for texts in provider.asked] == [["Bonds", "Detail", "Loans"]]
 
 
-def test_stored_topics_keep_their_chapter(tmp_path):
-    topics = [Topic("Introduction", [], [Block(kind="text", md=f"text {n}")], chapter=n) for n in (1, 2)]
-    save_topics(tmp_path, topics)
-    assert load_topics(tmp_path) == topics
-
-
 # -- failures and logs
 
 
@@ -330,6 +327,55 @@ def test_blocks_survive_storage(tmp_path):
     ]
     save_blocks(tmp_path, blocks, "T")
     assert load_blocks(tmp_path) == (blocks, "T")
+
+
+def filled(cls, **given):
+    """An object with something other than the default in every field, so that none can be forgotten."""
+    values = {}
+    for f in fields(cls):
+        types = {"str": f"some {f.name}", "int": 3, "float": 1.5, "bool": True, "list[str]": ["a", "b"]}
+        values[f.name] = given[f.name] if f.name in given else types[f.type.removesuffix(" | None")]
+    return cls(**values)
+
+
+def test_every_field_survives_storage(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets/fig-0001.png").touch()
+    place = filled(Location, box=(1.0, 2.0, 3.5, 4.0), lines=(3, 9))
+    source = filled(Source, locations=(place, Location(7), Location(artifact="a.md", lines=(1, 1))))
+    block = filled(Block, kind="text", image=tmp_path / "assets/fig-0001.png", source=source)
+    save_blocks(tmp_path, [block], None)
+    assert load_blocks(tmp_path) == ([block], None)
+    topic = filled(Topic, blocks=[block])
+    save_topics(tmp_path, [topic, Topic("Plain", [], [Block("text", "x")])])
+    assert load_topics(tmp_path) == [topic, Topic("Plain", [], [Block("text", "x")])]
+
+
+def test_another_token_counter_splits_again(book, monkeypatch):
+    """The real one has to be downloaded once. Without a network there is only an estimate."""
+    book.convert()
+    encoder = ir._encoder()
+    monkeypatch.setattr(ir, "_encoder", lambda: None)
+    book.read.clear()
+    book.convert()
+    offline = resolve_export(book.out)
+    assert book.read == [] and (book.status()["read"], book.status()["segment"]) == ("reused", "done")
+    assert offline.manifest["token_counter"] == "characters/4"
+    records, topic = offline.blocks(), offline.manifest["topics"][0]
+    assert topic["tokens"] == sum(len(records[i]["text"] + records[i].get("description", "")) // 4 for i in topic["blocks"])
+    monkeypatch.setattr(ir, "_encoder", lambda: encoder)
+    book.convert()
+    assert book.status()["segment"] == "reused" and resolve_export(book.out).manifest["token_counter"] == "cl100k_base"
+
+
+def test_other_links_do_not_change_what_was_read(book):
+    book.convert()
+    before = (book.out / "blocks.jsonl").read_bytes()
+    book.read.clear()
+    book.asked.clear()
+    book.convert(relate={"references": False, "aliases": {"Duration": ["price sensitivity"]}})
+    assert book.read == book.asked == [] and book.status()["segment"] == "reused" and book.status()["relate"] == "done"
+    assert (book.out / "blocks.jsonl").read_bytes() == before
 
 
 # -- bounded requests

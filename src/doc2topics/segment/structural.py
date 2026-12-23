@@ -187,7 +187,7 @@ def build_sections(blocks: list[Block], split_level: int, doc_title: str) -> lis
             stack.append((b.level, b.md))
             continue
         if current is None:  # content before the first heading
-            current = Topic(title=doc_title, path=[], blocks=[])
+            current = Topic(title=doc_title, path=[], blocks=[], split_reason="start")
             topics.append(current)
         current.blocks.append(b)
     return topics
@@ -213,4 +213,5 @@ def split_at_subheadings(topic: Topic, max_tokens: int) -> list[Topic]:
     parts = build_sections(topic.blocks, min(deeper), topic.title)
     for part in parts:
         part.path = [*topic.path, *part.path]
+        part.split_reason = topic.split_reason if part is parts[0] else "subheading"
     return [p for part in parts for p in split_at_subheadings(part, max_tokens)]

@@ -31,7 +31,18 @@ def epub_to_markdown(src: Path, work_dir: Path) -> tuple[str, Path]:
             check=True,
             capture_output=True,
         )
+        answer = subprocess.run(["pandoc", "--version"], check=True, capture_output=True, text=True).stdout
+        (work_dir / _VERSION).write_text(answer.split("\n")[0].removeprefix("pandoc").strip(), encoding="utf-8")
     return md_file.read_text(encoding="utf-8"), work_dir
+
+
+_VERSION = "pandoc.version"
+
+
+def pandoc_version(work_dir: Path) -> str | None:
+    """Of the pandoc that wrote what is stored there."""
+    file = work_dir / _VERSION
+    return file.read_text(encoding="utf-8") if file.exists() else None
 
 
 def has_pandoc() -> bool:

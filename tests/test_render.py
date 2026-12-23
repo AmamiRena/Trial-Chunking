@@ -17,10 +17,13 @@ def test_render_topic_front_matter_and_relative_headings():
             Block(kind="picture", md="", caption="CPR vs rates", asset="assets/fig-0001.png", description="Line chart.", page=13),
         ],
     )
-    md = render_topic(topic, "07")
+    data, spans = render_topic(topic, "07")
+    md = data.decode()
     assert md.startswith('---\nid: 07\ntitle: "3.2 Prepayment"\npath: "Chapter 3"\npages: 12-13\ntokens: ')
     assert "\n# 3.2 Prepayment\n" in md and "\n## Burnout\n" in md
     assert "![CPR vs rates](assets/fig-0001.png)\n> Line chart." in md
+    shown = [(s.part, data[s.start : s.end].decode()) for s in spans]
+    assert shown == [("text", "3.2 Prepayment"), ("text", "Refinancing drives prepayments."), ("text", "Burnout"), ("text", "![CPR vs rates](assets/fig-0001.png)"), ("description", "Line chart.")]
 
 
 def test_write_output_index_and_manifest(tmp_path):

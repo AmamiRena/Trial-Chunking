@@ -25,6 +25,7 @@ from doc2topics.publish import CURRENT, GRAPH, INDEX, MANIFEST, OutputBusy, Outp
 from doc2topics.render.index import write_output
 from doc2topics.stages import sha256_of
 
+BLOCKS = "blocks.jsonl"
 SMALL, BIG = {"max_tokens": 90, "min_tokens": 20}, {"max_tokens": 900, "min_tokens": 800}
 
 
@@ -190,24 +191,14 @@ def put(out: Path, version: Path) -> dict:
             return publish.commit_export(out, draft)
 
 
-def flatten(out: Path) -> None:
-    """Make it look as if it was written before there were revisions."""
-    shutil.rmtree(out / ".revisions", ignore_errors=True)
-    (out / CURRENT).unlink(missing_ok=True)
-    manifest = json.loads((out / MANIFEST).read_text())
-    for new in ("schema_version", "export_id", "files"):
-        manifest.pop(new)
-    (out / MANIFEST).write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-
-
 @pytest.mark.parametrize("start", ["first", "again", "legacy"])
-def test_a_kill_at_any_moment_leaves_one_complete_version(tmp_path, monkeypatch, start):
+def test_a_kill_at_any_moment_leaves_one_complete_version(tmp_path, monkeypatch, make_legacy, start):
     old, new = versions(tmp_path / "book", parts=2)
     template = tmp_path / "template"
     if start != "first":
         put(template, old)
     if start == "legacy":
-        flatten(template)
+        make_legacy(template)
     add_notes(template)
     outcomes = set()
     for step in count(1):
@@ -457,6 +448,9 @@ def test_a_damaged_version_is_put_aside_not_used(book):
 # -- checks before anything is replaced
 
 
+RECORDS = ["half a record", "a record is gone", "a record twice", "a wrong place", "other words", "another schema"]
+
+
 def damage(draft: Path, what: str) -> None:
     manifest = json.loads((draft / MANIFEST).read_text())
     graph = json.loads((draft / GRAPH).read_text())
@@ -488,6 +482,14 @@ def damage(draft: Path, what: str) -> None:
         graph["edges"][0]["dst"] = "nope"
     elif what == "a map of other topics":
         graph["nodes"][0]["file"] = "07-other.md"
+    elif what == "no records":
+        (draft / BLOCKS).unlink()
+    elif what in RECORDS:
+        lines = (draft / BLOCKS).read_text().splitlines(keepends=True)
+        record = json.loads(lines[2])
+        change = {"a wrong place": {"spans": [record["spans"][0] | {"start": 90}]}, "other words": {"text": "x"}, "another schema": {"schema_version": 99}}
+        lines[2] = {"half a record": lines[2][:50], "a record is gone": "", "a record twice": lines[2] * 2}.get(what) or json.dumps(record | change.get(what, {})) + "\n"
+        (draft / BLOCKS).write_text("".join(lines) if what != "a record is gone" else "".join(lines[:2] + lines[3:]))
     (draft / MANIFEST).write_text(json.dumps(manifest))
     (draft / GRAPH).write_text(json.dumps(graph))
 
@@ -495,7 +497,7 @@ def damage(draft: Path, what: str) -> None:
 @pytest.mark.parametrize(
     "what",
     ["a topic is gone", "a picture is gone", "a topic was changed", "a link", "a path that leads outside", "an absolute path", "one file for two topics",
-     "no manifest", "half a manifest", "half a map", "a link to nowhere in the map", "a map of other topics"],
+     "no manifest", "half a manifest", "half a map", "a link to nowhere in the map", "a map of other topics", "no records", *RECORDS],
 )  # fmt: skip
 def test_an_inconsistent_export_is_not_published(book, monkeypatch, what):
     book.convert(BIG)
@@ -563,7 +565,7 @@ def test_relate_takes_over_edited_topics_as_they_are(book):
     assert assert_tidy(book.out) == second
 
 
-@pytest.mark.parametrize("name", [INDEX, MANIFEST, GRAPH, "assets/fig-0001.png"])
+@pytest.mark.parametrize("name", [INDEX, MANIFEST, GRAPH, BLOCKS, "assets/fig-0001.png"])
 def test_other_edits_are_not_taken_over(book, name):
     book.convert()
     (book.out / name).write_bytes((book.out / name).read_bytes() + b"\n")
@@ -571,6 +573,21 @@ def test_other_edits_are_not_taken_over(book, name):
     with pytest.raises(OutputConflict) as e:
         relate_again(book.out)
     assert list(e.value.paths) == [name] and book.plain() == before
+
+
+def test_relate_does_not_work_with_unusable_records(book, monkeypatch):
+    commit = publish.commit_export
+    with monkeypatch.context() as m:  # published by a version with a mistake in it
+        m.setattr(publish, "check_blocks", lambda folder, topics: [])
+        m.setattr(pipeline, "commit_export", lambda out, draft: (damage(draft, "another schema"), commit(out, draft))[1])
+        book.convert()
+    before = book.plain()
+    with pytest.raises(PublishError, match="blocks.jsonl was written by another version"):
+        relate_again(book.out)
+    assert book.plain() == before
+    book.convert()
+    relate_again(book.out)
+    assert_tidy(book.out)
 
 
 def test_relate_says_what_is_missing(book):
@@ -587,9 +604,9 @@ def test_relate_says_what_is_missing(book):
 
 
 @pytest.fixture
-def legacy(book):
+def legacy(book, make_legacy):
     book.convert()
-    flatten(book.out)
+    make_legacy(book.out)
     add_notes(book.out)
     return book
 
@@ -633,10 +650,10 @@ def test_an_old_folder_that_lost_files_is_backed_up_and_repaired(legacy, monkeyp
     assert len(list((legacy.out / ".revisions").glob("adopted-*"))) == 1
 
 
-def test_leftovers_without_a_manifest_are_not_taken_for_ours(book):
+def test_leftovers_without_a_manifest_are_not_taken_for_ours(book, make_legacy):
     """What an old version left when it was interrupted: nothing says anymore who wrote these files."""
     book.convert()
-    flatten(book.out)
+    make_legacy(book.out)
     (book.out / MANIFEST).unlink()
     before = book.plain()
     with pytest.raises(OutputConflict, match="not written by doc2topics"):

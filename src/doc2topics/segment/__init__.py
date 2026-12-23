@@ -18,9 +18,14 @@ def segment(blocks: list[Block], cfg: ChunkingConfig, embedder: Embeddings | Non
     if auto:
         topics = [part for t in topics for part in split_at_subheadings(t, cfg.max_tokens)]
     topics = [piece for t in topics for piece in split_oversized(t, embedder, cfg)]
-    chapter = dict(zip(map(id, blocks), chapter_regions(blocks)))
+    regions = chapter_regions(blocks)
+    chapter = dict(zip(map(id, blocks), regions))
+    heading = {0: None}  # of every chapter
+    for b, number in zip(blocks, regions):
+        heading.setdefault(number, b.source.id)
     for t in topics:
         t.chapter = chapter[id(t.blocks[0])]
+        t.chapter_id = heading[t.chapter]
     return merge_undersized(topics, embedder, cfg)
 
 

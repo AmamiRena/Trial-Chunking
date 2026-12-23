@@ -11,6 +11,7 @@ out/fixed-income/
   ...
   assets/fig-0001.png
   manifest.json      # id, title, breadcrumb, pages, tokens, file, assets, sha1 per topic; checksums of all files
+  blocks.jsonl       # for every paragraph, formula, ...: its place in the source and in these files
   graph.json         # relationship map: how the topics depend on and refer to each other
   current.json       # which stored version these files are (see "Output folder")
 ```
@@ -44,6 +45,9 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
   uploaded, on the command line, in the web app and in the API.
 - **Your files are safe**: a conversion replaces only files it wrote and nobody edited, and readers get the version
   before or the new one, never a mixture, even if the program is killed ([details](#output-folder)).
+- **Every passage can be traced back**: `blocks.jsonl` says for each paragraph, formula, table and picture where it was
+  in the source and which bytes of which topic file show it. What you cite can still be looked up after the document was
+  converted again ([details](#sources-and-citations)).
 - **Chapters stay apart**: short chapters are no longer merged, even if they have the same title, and evenly mixed text
   is cut into even pieces. An embedding model is only loaded if a decision depends on it.
 - **Independent stages**: every step stores its output and its log, and is only done again when its input or its
@@ -81,7 +85,8 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
      "3 Bonds" if a "3.1 ..." follows. A section without a neighbour it may join stays small.
 
    However deep the split, every topic keeps all the headings above it (part > chapter > section) in `path`.
-5. **Render** compact Markdown + `00_index.md` + `manifest.json`.
+5. **Render** compact Markdown + `00_index.md` + `manifest.json`, and `blocks.jsonl` with the place of every passage in the
+   source and in the topic files.
 6. **Relate**: link the topics to each other in `graph.json` (see below).
 7. **Publish** all of it in one step ([details](#output-folder)).
 
@@ -95,7 +100,7 @@ Providers are pluggable through config (LangChain `Embeddings` / chat models): e
 | `read` | the source file | the file, page range, OCR engine or model, docling options, `vlm.min_image_px` |
 | `formulas` | blocks of `read` | `pdf.formula_repair` and its model |
 | `captions` | blocks of `formulas` | `vlm` provider, model, `max_words` |
-| `segment` | blocks of `captions` | `chunking`, `embeddings` |
+| `segment` | blocks of `captions` | `chunking`, `embeddings`, the way tokens are counted (offline: estimated) |
 | `render` | topics of `segment` | always done: it only writes the files |
 | `relate` | topics of `segment` | `relate`, `embeddings` |
 
@@ -133,7 +138,8 @@ without a change creates nothing new.
   nothing is replaced and the message names it.
 - **Edited topics** aren't overwritten: `convert` stops before it starts and lists them. Move them away, convert into
   another folder with `-o`, or run `doc2topics relate <folder>`, which makes your edits part of a new version and rebuilds
-  the map from them. A later `convert` replaces them in the plain copy; that version stays in `.revisions/`.
+  the map from them. Passages you didn't touch keep their page; the others have none, as nobody can tell whether they
+  still say what the page says. A later `convert` replaces your edits in the plain copy; that version stays in `.revisions/`.
   Files you deleted are written again.
 - **One conversion at a time** writes to a folder; a second one, also from the web app, ends with a message.
 - **After a crash** the next command restores the version before. `convert` with `--until` up to `segment` only fills the
@@ -154,6 +160,54 @@ manifest = json.loads((version / "manifest.json").read_text())
 ```
 
 `doc2topics.publish.resolve_export(out)` does the same and also reads folders without a `current.json`.
+
+### Sources and citations
+
+`blocks.jsonl` has one record per line for every block (paragraph, heading, list, formula, table, picture, code):
+
+```json
+{"schema_version": 1, "block_id": "7e0b6c1f2a9d4e55", "kind": "text", "text": "Refinancing drives prepayments.",
+ "original": "Refinancing\tdrives prepayments.", "original_kind": "text", "origin": "source",
+ "locations": [{"page": 12, "box": [72.0, 310.5, 523.0, 334.2], "unit": "pt", "origin": "top_left"}],
+ "quality": {"status": "unflagged"},
+ "spans": [{"file": "07-32-prepayment.md", "start": 131, "end": 162, "part": "text", "source": [0, 31]}]}
+```
+
+- `original` is what was found in the source, `text` what the topic file shows. `caption` is the document's own,
+  `description` a model's.
+- `locations`: page (from 1) and box on it, or `artifact` and `lines` of a text; `derived` means that this text was itself
+  made from the source, by pandoc for example. A paragraph can have several places. `null` = not known.
+- `origin`: `source`, or `bookmark` (a heading that only exists as a PDF bookmark, not on the page), `edited_markdown` (you
+  changed the topic file), `legacy_markdown` (from a folder written before there were records).
+- `spans`: bytes `start` up to `end` of the file are exactly the field named by `part`. Bytes outside of all spans were added
+  by doc2topics, such as the front matter.
+
+To cite something, keep the `export_id` of the manifest and the `block_id`. The id pins a version that never changes:
+
+```python
+from doc2topics.publish import resolve_export
+
+export = resolve_export("out/book", export_id)  # None if that version was deleted
+block = export.blocks()[block_id]
+place = block["spans"][0]
+words = (export.root / place["file"]).read_bytes()[place["start"]:place["end"]].decode()
+```
+
+Block ids stay the same when the same document is only split in another way. A changed source has new ones. To find out what
+became of the old ones in the current version:
+
+```bash
+.venv/bin/doc2topics matches out/book <export_id> -o matches.json
+```
+
+These are suggestions, nothing is rewritten. A block counts as the same only if its content is unchanged except for spacing
+and it is clear which one it is. Repeated, moved or changed passages are listed for you to decide: "5%" and "0.5%" are never
+taken for the same.
+
+The manifest lists for every topic its `blocks` in order, the `chapter_id` (block id of the chapter's heading), why it begins
+where it does (`split_reason`) and why it may be longer than `max_tokens` (`oversize_reason`), and for the whole document the
+versions of doc2topics and the `parsers`, a fingerprint of the settings (`settings_sha256`) and a `quality` summary.
+Topic numbers, file names and the keys of the map can change with every conversion; don't cite them.
 
 ### Memory and requests
 
@@ -339,7 +393,8 @@ All links come from text rules, except `similar`, which uses the configured embe
   one document and model. A link needs both topics to be in each other's `max_similar_edges` nearest and
   in the top `100 - similar_percentile` % of pairs; neighbours, parents and split parts are left out.
   Documents with fewer than `similar_min_topics` topics get none.
-- Node `key`s come from breadcrumb + title, so they survive re-chunking; the file numbers don't.
+- Node `key`s come from breadcrumb and title. They usually stay when the document is split in another way, file numbers
+  don't; but another topic of the same title before it changes them, so don't use them as [citations](#sources-and-citations).
 - `unresolved_references` lists references whose target isn't in this document.
 - Fix wrong or missing links with `relate.ignore` and `relate.aliases` in the config, then rebuild the
   map from the existing output (converts nothing). Pass the same config as for `convert`: its embeddings

@@ -6,12 +6,15 @@ import gc
 import logging
 import re
 import shutil
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
 from ..config import PdfConfig
+from ..evidence import Location, Source
 from ..ir import Block
 from .assets import AssetWriter
+from .markdown import picture_block
 from .pages import page_numbers
 
 log = logging.getLogger(__name__)
@@ -70,6 +73,7 @@ def convert_cached(src: Path, cfg: PdfConfig, cache_file: Path, batch_pages: int
     if src.suffix.lower() != ".pdf":
         doc = make_converter(cfg).convert(src).document
         doc.save_as_json(cache_file, image_mode=ImageRefMode.EMBEDDED)
+        _note_version(cache_file)
         return doc
 
     pages = page_numbers(src, cfg.page_range)
@@ -110,12 +114,25 @@ def convert_cached(src: Path, cfg: PdfConfig, cache_file: Path, batch_pages: int
         tmp = cache_file.with_suffix(".tmp")
         doc.save_as_json(tmp, image_mode=ImageRefMode.EMBEDDED)
         tmp.replace(cache_file)
+        _note_version(cache_file)
         shutil.rmtree(folder)
     return doc
 
 
 def parts_folder(cache_file: Path) -> Path:
     return cache_file.with_suffix(".parts")
+
+
+def _note_version(cache_file: Path) -> None:
+    from importlib.metadata import version
+
+    cache_file.with_suffix(".version").write_text(version("docling"), encoding="utf-8")
+
+
+def docling_version(cache_file: Path) -> str | None:
+    """Of the docling that wrote this stored result."""
+    file = cache_file.with_suffix(".version")
+    return file.read_text(encoding="utf-8") if file.exists() else None
 
 
 def join_documents(parts: list):
@@ -267,8 +284,25 @@ def _formula_clusters(doc, items: list) -> tuple[list[tuple[list[int], bool]], l
     return cluster_formulas(regions), regions
 
 
+def _locations(doc, item) -> tuple[Location, ...]:
+    """Every place the item was found in. A paragraph that runs over a page break has two."""
+    found = []
+    for prov in getattr(item, "prov", None) or ():
+        page = doc.pages.get(prov.page_no)
+        box = prov.bbox.to_top_left_origin(page.size.height) if page is not None else None
+        found.append(Location(prov.page_no, box and tuple(round(v, 1) for v in (box.l, box.t, box.r, box.b))))
+    return tuple(found)
+
+
+def _source(doc, item, kind: str, text: str | None = None, caption: str = "") -> Source:
+    """``text``: what was extracted, if it isn't the text layer of the PDF."""
+    if text is None:
+        text = getattr(item, "orig", "") or item.text
+    return Source(kind, text, caption, locations=_locations(doc, item))
+
+
 def _cluster_block(
-    items: list, members: list[int], regions: list, suspect: bool, page_images: PageImages, assets: AssetWriter
+    doc, items: list, members: list[int], regions: list, suspect: bool, page_images: PageImages, assets: AssetWriter
 ) -> Block:
     """One block for a formula and its fragments; keeps the original text until the repair stage runs."""
     from docling_core.types.doc import DocItemLabel
@@ -284,11 +318,18 @@ def _cluster_block(
     regs = [regions[i] for i in members]
     box = (min(r.l for r in regs), min(r.t for r in regs), max(r.r for r in regs), max(r.b for r in regs))
     kind = "formula" if any(items[i].label == DocItemLabel.FORMULA for i in members) else "text"
-    block = Block(kind=kind, md="\n\n".join(p for p in parts if p), page=regs[0].page, suspect=suspect)
+    source = _joined([_source(doc, items[i], kind) for i in members])
+    block = Block(kind=kind, md="\n\n".join(p for p in parts if p), page=regs[0].page, suspect=suspect, source=source)
     if suspect:  # the others are never sent to the VLM
         crop = page_images.crop(regs[0].page, box)
         block.image = assets.add_crop(crop) if crop is not None else None
     return block
+
+
+def _joined(sources: list[Source]) -> Source:
+    """One record for a block that is put together from several items."""
+    text, places = "\n".join(s.text for s in sources), tuple(loc for s in sources for loc in s.locations)
+    return replace(sources[0], text=text, locations=places)
 
 
 # Helvetica-Bold advance widths (1/1000 em) for ASCII 32-126
@@ -372,11 +413,11 @@ def docling_to_blocks(
         if idx in cluster_of:
             members, suspect = cluster_of[idx]
             if idx == members[0]:  # emitted where its first member was; the others are skipped
-                blocks.append(_cluster_block(items, members, regions, suspect, page_images, assets))
+                blocks.append(_cluster_block(doc, items, members, regions, suspect, page_images, assets))
         elif isinstance(item, TableItem):
-            md = item.export_to_markdown(doc=doc).strip()
+            md, caption = item.export_to_markdown(doc=doc).strip(), item.caption_text(doc)
             if md:
-                blocks.append(Block(kind="table", md=md, caption=item.caption_text(doc), page=page))
+                blocks.append(Block(kind="table", md=md, caption=caption, page=page, source=_source(doc, item, "table", md, caption)))
         elif isinstance(item, PictureItem):
             if picture_class(item) in drop_picture_classes:
                 continue
@@ -384,33 +425,34 @@ def docling_to_blocks(
             pic = assets.add_image(image) if image is not None else None
             if item.image is not None:
                 item.image._pil = None  # docling keeps every decoded picture; ours is on disk now
-            if pic is not None:
-                blocks.append(
-                    Block(kind="picture", md="", caption=item.caption_text(doc), asset=pic.asset, image=pic.image, page=page)
-                )
+            if block := picture_block(pic, item.caption_text(doc), page):
+                block.source = replace(block.source, locations=_locations(doc, item))
+                blocks.append(block)
         elif isinstance(item, SectionHeaderItem) or label == DocItemLabel.TITLE:
             level = getattr(item, "level", 1) if isinstance(item, SectionHeaderItem) else 0
             bbox = item.prov[0].bbox if getattr(item, "prov", None) else None
             size = heading_size(item.text, bbox.width, bbox.height) if bbox else 0.0
-            blocks.append(Block(kind="heading", md=item.text.strip(), level=max(level, 1), page=page, size=size))
+            source = _source(doc, item, "heading")
+            blocks.append(Block(kind="heading", md=item.text.strip(), level=max(level, 1), page=page, size=size, source=source))
         elif isinstance(item, ListItem):
             marker = (item.marker or "-") if item.enumerated else "-"
-            line = f"{marker} {item.text.strip()}"
+            line, source = f"{marker} {item.text.strip()}", _source(doc, item, "list")
             if blocks and blocks[-1].kind == "list" and blocks[-1].page in (page, None):
                 blocks[-1].md += "\n" + line
+                blocks[-1].source = _joined([blocks[-1].source, source])
                 blocks[-1].refresh()
             else:
-                blocks.append(Block(kind="list", md=line, page=page))
+                blocks.append(Block(kind="list", md=line, page=page, source=source))
         elif label == DocItemLabel.FORMULA:
             latex = item.text.strip()
             if latex:
-                blocks.append(Block(kind="formula", md=f"$$\n{latex}\n$$", page=page))
+                blocks.append(Block(kind="formula", md=f"$$\n{latex}\n$$", page=page, source=_source(doc, item, "formula")))
             elif getattr(item, "orig", ""):
-                blocks.append(Block(kind="text", md=item.orig.strip(), page=page))
+                blocks.append(Block(kind="text", md=item.orig.strip(), page=page, source=_source(doc, item, "formula")))
         elif label == DocItemLabel.CODE:
-            blocks.append(Block(kind="code", md=f"```\n{item.text.rstrip()}\n```", page=page))
+            blocks.append(Block(kind="code", md=f"```\n{item.text.rstrip()}\n```", page=page, source=_source(doc, item, "code")))
         elif isinstance(item, TextItem) and label not in skip_labels:
             text = item.text.strip()
             if text:
-                blocks.append(Block(kind="text", md=text, page=page))
+                blocks.append(Block(kind="text", md=text, page=page, source=_source(doc, item, "text")))
     return blocks

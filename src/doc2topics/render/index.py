@@ -1,4 +1,4 @@
-"""Write topic files, 00_index.md and manifest.json for one document."""
+"""Write topic files, blocks.jsonl, 00_index.md and manifest.json for one document."""
 
 from __future__ import annotations
 
@@ -7,43 +7,55 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..ir import Topic
-from .markdown import render_topic, slugify
+from ..evidence import identify
+from ..ir import Topic, token_counter
+from .blocks import summary, write_blocks
+from .markdown import Span, render_topic, slugify
 
 
 def write_output(topics: list[Topic], folder: Path, meta: dict) -> dict:
     """Render every topic into ``folder``, which is a new one (see publish.py), and return the manifest."""
+    blocks = [b for t in topics for b in t.blocks]
+    if not all(b.source.id for b in blocks):  # not from a reader
+        identify(blocks, meta.get("source_sha256", ""))
     width = max(2, len(str(len(topics))))
-    entries = []
+    entries, places = [], []
     for n, topic in enumerate(topics, start=1):
         topic_id = str(n).zfill(width)
-        fname = f"{topic_id}-{slugify(topic.title)}.md"
-        data = render_topic(topic, topic_id).encode()
-        (folder / fname).write_bytes(data)
-        entries.append(
-            {
-                "id": topic_id,
-                "title": topic.title,
-                "path": topic.path,
-                "pages": list(topic.pages) if topic.pages else None,
-                "tokens": topic.tokens,
-                "file": fname,
-                "assets": [b.asset for b in topic.blocks if b.asset],
-                "sha1": hashlib.sha1(data).hexdigest(),
-            }
-        )
-
+        entry = {"id": topic_id, "title": topic.title, "path": topic.path, "file": f"{topic_id}-{slugify(topic.title)}.md"}
+        data, spans = render_topic(topic, topic_id)
+        (folder / entry["file"]).write_bytes(data)
+        entries.append(describe(entry, topic, data))
+        places.append(spans)
     manifest = {
         **meta,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "total_tokens": sum(e["tokens"] for e in entries),
+        "token_counter": token_counter(),
         "topics": entries,
     }
-    write_manifest(manifest, folder)
+    write_manifest(manifest, topics, places, folder)
     return manifest
 
 
-def write_manifest(manifest: dict, folder: Path) -> None:
+def describe(entry: dict, topic: Topic, data: bytes) -> dict:
+    """The entry of a topic in the manifest, brought in line with its content. ``data``: its file."""
+    return entry | {
+        "pages": list(topic.pages) if topic.pages else None,
+        "tokens": topic.tokens,
+        "assets": [b.asset for b in topic.blocks if b.asset],
+        "blocks": [b.source.id for b in topic.blocks],
+        "chapter_id": topic.chapter_id,
+        "split_reason": topic.split_reason,
+        "oversize_reason": topic.oversize_reason,
+        "sha1": hashlib.sha1(data).hexdigest(),
+    }
+
+
+def write_manifest(manifest: dict, topics: list[Topic], places: list[list[Span]], folder: Path) -> None:
+    """Everything that describes the topic files, which are there already. ``places``: the spans in each of them."""
+    write_blocks([(e["file"], t, spans) for e, t, spans in zip(manifest["topics"], topics, places, strict=True)], folder)
+    manifest["total_tokens"] = sum(e["tokens"] for e in manifest["topics"])
+    manifest["quality"] = summary([b for t in topics for b in t.blocks])
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "00_index.md").write_bytes(index_md(manifest).encode())
 

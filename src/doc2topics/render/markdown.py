@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass
 
-from ..ir import Block, Topic
+from ..ir import Block, Topic, picture_link
 
 
 def slugify(text: str, max_len: int = 50) -> str:
@@ -29,19 +30,59 @@ def front_matter(topic: Topic, topic_id: str) -> str:
     return "---\n" + "\n".join(lines) + "\n---"
 
 
-def render_block(b: Block, base_level: int) -> str:
+@dataclass(frozen=True)
+class Span:
+    """The bytes from ``start`` up to ``end`` of a topic file, which show one part of a block."""
+
+    block: Block
+    part: str  # which: the field of that name in the block's record, see blocks.py
+    start: int
+    end: int
+
+
+def base_level(blocks: list[Block]) -> int:
+    """The heading level that is written as "#"."""
+    return min((b.level for b in blocks if b.kind == "heading"), default=1)
+
+
+def pieces(b: Block, base: int) -> list[tuple[str, str]]:
+    """The block as it is written, as (text, part); what only marks it up belongs to no part."""
     if b.kind == "heading":
-        level = min(max(b.level - base_level + 1, 1), 6)
-        return f"{'#' * level} {b.md}"
+        return [("#" * min(max(b.level - base + 1, 1), 6) + " ", ""), (b.md, "text")]
+    if b.kind == "picture":
+        return [(picture_link(b), "text"), *([("\n> ", ""), (b.description, "description")] if b.description else [])]
     if b.kind == "table" and b.caption:
-        return f"{b.md}\n*{b.caption}*"
-    return b.md
+        return [(b.md, "text"), ("\n*", ""), (b.caption, "caption"), ("*", "")]
+    return [(b.md, "text")]
 
 
-def render_topic(topic: Topic, topic_id: str) -> str:
-    levels = [b.level for b in topic.blocks if b.kind == "heading"]
-    base = min(levels) if levels else 1
-    body = [render_block(b, base) for b in topic.blocks]
+def render_topic(topic: Topic, topic_id: str) -> tuple[bytes, list[Span]]:
+    """The content of the file, and where in it every block is. That is counted while writing: the same words can
+    stand in a topic several times, so they can't be looked for afterwards."""
+    base = base_level(topic.blocks)
+    body: list[tuple[str, str, Block | None]] = []
     if not topic.blocks or topic.blocks[0].kind != "heading":
-        body.insert(0, f"# {topic.title}")
-    return front_matter(topic, topic_id) + "\n\n" + "\n\n".join(body).strip() + "\n"
+        body.append((f"# {topic.title}", "", None))
+    for b in topic.blocks:
+        if body:
+            body.append(("\n\n", "", None))
+        body += [(text, part, b) for text, part in pieces(b, base)]
+
+    data = bytearray((front_matter(topic, topic_id) + "\n\n").encode())
+    spans = []
+    for text, part, b in _stripped(body):
+        start = len(data)
+        data += text.encode()
+        if b is not None and part and text:
+            spans.append(Span(b, part, start, len(data)))
+    return bytes(data + b"\n"), spans
+
+
+def _stripped(body: list[tuple[str, str, Block | None]]) -> list[tuple[str, str, Block | None]]:
+    """Without white space at the beginning and the end of the whole."""
+    for at, strip in ((0, str.lstrip), (-1, str.rstrip)):
+        while body and not (text := strip(body[at][0])):
+            body.pop(at)
+        if body:
+            body[at] = (text, *body[at][1:])
+    return body

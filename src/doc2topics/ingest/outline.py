@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from ..evidence import BOOKMARK, Source
 from ..ir import Block
 
 log = logging.getLogger(__name__)
@@ -87,9 +88,10 @@ def apply_outline(blocks: list[Block], outline: list[OutlineEntry]) -> list[Bloc
         ]
         score, neg = max(candidates, default=(0.0, 0))
         if score >= _SAME_TITLE:
-            pinned[-neg] = heading
+            pinned[-neg], heading.source = heading, blocks[-neg].source
             position = -neg + 1
         else:
+            heading.source = Source("heading", e.title, origin=BOOKMARK)
             at = max(start, position)
             inserted.setdefault(at, []).append(heading)
 

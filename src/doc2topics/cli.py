@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections import Counter
@@ -14,9 +15,10 @@ import yaml
 from pydantic import ValidationError
 
 from .config import Config, explain_errors
+from .evidence import match_blocks
 from .ingest.ocr import OcrError
 from .ingest.pages import PageRangeError
-from .publish import PublishError
+from .publish import PublishError, resolve_export
 from .render.markdown import slugify
 from .requirements_check import RequirementError
 from .stages import STAGES, StageStore
@@ -142,6 +144,38 @@ def relate(
     counts = Counter(e["type"] for e in graph["edges"])
     summary = ", ".join(f"{n} {kind}" for kind, n in counts.most_common())
     typer.echo(f"{len(graph['nodes'])} topics, {len(graph['concepts'])} concepts; edges: {summary or 'none'} -> {out_dir / GRAPH_FILE}")
+
+
+@app.command()
+def matches(
+    out_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Output folder of a `convert`."),
+    version: str = typer.Argument(..., help="The export_id that was cited."),
+    to: Optional[str] = typer.Option(None, help="Another export_id to look in (default: the current version)."),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Write what became of every block to this JSON file."),
+) -> None:
+    """Find the blocks of an earlier version in the current one. These are suggestions, nothing is changed."""
+    exports = []
+    for name in (version, to):
+        if (export := resolve_export(out_dir, name)) is None:
+            raise _fail(f"{out_dir} has no version {name or 'at all'}. The stored ones are in {out_dir / '.revisions'}.")
+        if not (blocks := _blocks(export)):
+            raise _fail(f"{export.root} is from before blocks were recorded. There is nothing to compare.")
+        exports.append((export.manifest.get("export_id"), blocks))
+    (before, old), (after, new) = exports
+    found = match_blocks([*old.values()], [*new.values()])
+    if out:
+        data = {"from": before, "to": after, "matches": [vars(m) for m in found]}
+        out.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    for m in found:
+        if m.status != "same":
+            words = " ".join(old[m.old]["text"].split())
+            typer.echo(f"{m.reason or m.status:<16} {words[:100]}{'…' if len(words) > 100 else ''}")
+    typer.echo(f"{sum(m.status == 'same' for m in found)} of {len(found)} blocks are unchanged")
+
+
+def _blocks(export) -> dict[str, dict]:
+    with _errors_as_message():
+        return export.blocks()
 
 
 @app.command()

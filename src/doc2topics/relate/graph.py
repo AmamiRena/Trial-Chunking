@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from pathlib import Path
 
 import numpy as np
 from langchain_core.embeddings import Embeddings
 
 from ..config import Config, RelateConfig
-from ..ingest.assets import SavedPicture
-from ..ingest.markdown import blocks_from_markdown
 from ..ir import Topic
 from ..render.markdown import slugify
 from .concepts import concept_edges, extract_concepts
@@ -24,7 +21,9 @@ GRAPH_FILE = "graph.json"
 
 
 def topic_keys(topics: list[Topic]) -> list[str]:
-    """Ids from breadcrumb + title. Unlike file numbers or content hashes they survive re-chunking."""
+    """Names for the nodes of the map, from breadcrumb and title. They usually stay when the document is split in
+    another way, but not always: with a new topic of the same title before it, a topic gets the next number. So they are
+    good for finding the way in one version, and no citation; that is what block ids are for (see evidence.py)."""
     seen: dict[str, int] = {}
     keys = []
     for t in topics:
@@ -105,25 +104,3 @@ def write_graph(
     graph = build_graph(topics, manifest, rel, vectors, tags)
     (folder / GRAPH_FILE).write_text(json.dumps(graph, indent=2, ensure_ascii=False), encoding="utf-8")
     return graph
-
-
-class _ExistingAssets:
-    """Stands in for AssetWriter when re-reading an output folder: keeps the links, touches no files."""
-
-    def add_file(self, path: Path) -> SavedPicture:
-        return SavedPicture(asset=f"assets/{path.name}", image=None)
-
-
-_FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
-_DESCRIPTION = re.compile(r"^(!\[[^\]]*\]\([^)]*\))\n> .*$", re.M)  # VLM text, not the author's words
-_TABLE_CAPTION = re.compile(r"^(\|.*)\n(\*[^\n]+\*)$", re.M)
-
-
-def read_topics(folder: Path, manifest: dict) -> list[Topic]:
-    """Load the topics of an already converted document back from its Markdown files."""
-    topics = []
-    for e in manifest["topics"]:
-        text = _FRONT_MATTER.sub("", (folder / e["file"]).read_text(encoding="utf-8"), count=1)
-        text = _TABLE_CAPTION.sub(r"\1\n\n\2", _DESCRIPTION.sub(r"\1", text))
-        topics.append(Topic(title=e["title"], path=e["path"], blocks=blocks_from_markdown(text, folder, _ExistingAssets())))
-    return topics

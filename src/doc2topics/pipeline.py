@@ -12,13 +12,15 @@ import json
 import logging
 import shutil
 from collections.abc import Callable
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .config import Config
 from .enrich.captions import caption_pictures
 from .enrich.formulas import PROMPT_VERSION, repair_formulas
+from .evidence import digest, identify
 from .ingest.assets import AssetWriter
-from .ir import Block
+from .ir import Block, Topic, token_counter
 from .publish import (
     Export,
     OutputConflict,
@@ -32,8 +34,8 @@ from .publish import (
     resolve_export,
 )
 from .relate import GRAPH_FILE, write_graph
-from .relate.graph import read_topics
-from .render.index import write_manifest, write_output
+from .render.blocks import BLOCKS_FILE, read_topics
+from .render.index import describe, write_manifest, write_output
 from .requirements_check import RequirementError, check_requirements
 from .run_logging import log_scope
 from .segment import segment
@@ -80,7 +82,7 @@ def load_blocks(
     if suffix in MARKDOWN_SUFFIXES:
         from .ingest.markdown import blocks_from_markdown
 
-        return blocks_from_markdown(src.read_text(encoding="utf-8"), src.parent, assets), None
+        return blocks_from_markdown(src.read_text(encoding="utf-8"), src.parent, assets, src.name), None
 
     if suffix == ".epub":
         from .ingest.epub import epub_chapters_html, epub_to_markdown, epub_title, has_pandoc
@@ -89,7 +91,7 @@ def load_blocks(
             from .ingest.markdown import blocks_from_markdown
 
             md, media_root = epub_to_markdown(src, cache / f"pandoc-{sha[:12]}")
-            return blocks_from_markdown(md, media_root, assets), epub_title(src)
+            return blocks_from_markdown(md, media_root, assets, "pandoc.md", derived=True), epub_title(src)
         log.warning("pandoc not found: EPUB formulas and images will be lost (brew install pandoc)")
         from .ingest.docling_io import convert_html_chapters, docling_to_blocks
 
@@ -136,6 +138,29 @@ def _read_settings(src: Path, cfg: Config) -> dict:
     return settings
 
 
+def _installed(package: str) -> str | None:
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return None
+
+
+def _parsers(src: Path, cfg: Config, cache: Path, sha: str) -> dict:
+    """What read the document -> its version, or the model. None = not known, for results of earlier runs."""
+    suffix = src.suffix.lower()
+    if suffix in MARKDOWN_SUFFIXES:
+        return {}
+    if suffix == ".epub":
+        from .ingest.epub import has_pandoc, pandoc_version
+
+        return {"pandoc": pandoc_version(cache / f"pandoc-{sha[:12]}")} if has_pandoc() else {"docling": _installed("docling")}
+    if suffix == ".pdf" and cfg.pdf.reader != "docling":
+        return {cfg.pdf.reader: cfg.pdf.ocr_model_name}
+    from .ingest.docling_io import docling_version
+
+    return {"docling": docling_version(_docling_cache(cfg, cache, sha))}
+
+
 def convert(
     src: str | Path,
     out_dir: str | Path,
@@ -177,12 +202,14 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
         from .ingest.docling_io import parts_folder
 
         blocks, title = load_blocks(src, cfg, folder, sha, cache)
+        identify(blocks, sha)
         save_blocks(folder, blocks, title)
         counts = [sum(b.kind == k for b in blocks) for k in ("picture", "table", "formula")]
         summary = "{} blocks extracted ({} pictures, {} tables, {} formulas)".format(len(blocks), *counts)
         by_docling = suffix == ".pdf" and cfg.pdf.reader == "docling"
         unread = by_docling and parts_folder(_docling_cache(cfg, cache, sha)).exists()
-        return Outcome(summary + (", some pages could not be read" if unread else ""), complete=not unread)
+        details = {"parsers": _parsers(src, cfg, cache, sha)}
+        return Outcome(summary + (", some pages could not be read" if unread else ""), complete=not unread, details=details)
 
     def formulas(folder: Path) -> Outcome:
         blocks, title = load_stored_blocks(latest.folder)
@@ -216,7 +243,16 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
 
     def render(folder: Path) -> Outcome:
         link_assets(latest.folder, draft)
-        meta = {"title": title, "source": src.name, "source_sha256": sha, "config": json.loads(cfg.model_dump_json())}
+        config = json.loads(cfg.model_dump_json())
+        meta = {
+            "title": title,
+            "source": src.name,
+            "source_sha256": sha,
+            "converter": {"name": "doc2topics", "version": _installed("doc2topics")},
+            "parsers": was_read.details.get("parsers", {}),
+            "settings_sha256": digest({k: v for k, v in config.items() if k != "resources"}),  # those only change the speed
+            "config": config,
+        }
         manifest.update(write_output(load_topics(latest.folder), draft, meta))
         shutil.copy2(draft / "manifest.json", folder)
         return Outcome(f"{len(manifest['topics'])} topic files, {manifest['total_tokens']} tokens")
@@ -231,6 +267,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
     on_stage(STAGES["read"])
     # a Markdown file may show pictures stored next to it, which its hash doesn't cover
     latest: StageResult = store.run("read", _read_settings(src, cfg), sha, read, reuse=suffix not in MARKDOWN_SUFFIXES)
+    was_read = latest
     if done("read"):
         return manifest
 
@@ -255,7 +292,8 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
     on_stage(STAGES["segment"])
     title = load_stored_blocks(latest.folder)[1] or src.stem.replace("_", " ").replace("-", " ").strip()
     embeddings = {"provider": cfg.embeddings.provider, "model": cfg.embeddings.model_name}
-    latest = store.run("segment", {**cfg.chunking.model_dump(), "embeddings": embeddings, "title": title}, latest.digest, split)
+    chunking = {**cfg.chunking.model_dump(), "embeddings": embeddings, "title": title, "token_counter": token_counter()}
+    latest = store.run("segment", chunking, latest.digest, split)
     if done("segment"):
         return manifest
 
@@ -280,7 +318,7 @@ def relate_again(out_dir: str | Path, cfg: Config | None = None) -> dict:
     """
     out_dir, cfg = Path(out_dir), cfg or Config()
     graph: dict = {}
-    _published(out_dir)
+    _published(out_dir)  # before anything is created there
 
     def relate(folder: Path) -> Outcome:
         graph.update(write_graph(topics, folder, manifest, cfg, out_dir / ".cache", lazy_embeddings(cfg.embeddings)))
@@ -289,9 +327,8 @@ def relate_again(out_dir: str | Path, cfg: Config | None = None) -> dict:
     with log_scope(), output_lock(out_dir):
         recover_export(out_dir)
         with begin_export(out_dir) as draft:
-            manifest = _copy_with_edits(out_dir, draft)
-            topics = read_topics(draft, manifest)
-            files = digest_of([draft / t["file"] for t in manifest["topics"]], draft)
+            manifest, topics = _copy_with_edits(out_dir, draft)
+            files = digest_of([draft / BLOCKS_FILE], draft)
             result = StageStore(out_dir / ".cache").run("relate", _relate_settings(cfg), f"files {files}", relate, reuse=False)
             shutil.copy2(result.folder / GRAPH_FILE, draft)
             commit_export(out_dir, draft)
@@ -304,28 +341,37 @@ def _published(out_dir: Path) -> Export:
     raise PublishError(f"{out_dir} has no manifest.json; run `doc2topics convert` first")
 
 
-def _copy_with_edits(out_dir: Path, draft: Path) -> dict:
+def _copy_with_edits(out_dir: Path, draft: Path) -> tuple[dict, list[Topic]]:
     """The current version without its map, with the topics as they are in the output folder now."""
     export = _published(out_dir)
     manifest = export.manifest
-    entries = {t["file"]: t for t in manifest["topics"]}
-    edited = changed_files(out_dir)
-    if others := [name for name in edited if name not in entries]:
-        raise OutputConflict(out_dir, dict.fromkeys(others, "changed since it was written"))
+    entries = manifest["topics"]
+    edited = {*changed_files(out_dir)}
+    if others := edited - {e["file"] for e in entries}:
+        raise OutputConflict(out_dir, dict.fromkeys(sorted(others), "changed since it was written"))
     names = [name for name in export.files if name != GRAPH_FILE]
     if gone := [name for name in names if not (out_dir / name).is_file()]:
         raise PublishError(f"{', '.join(gone[:5])} is missing from {out_dir}. Convert the document again to restore it.")
     for name in names:
         (draft / name).parent.mkdir(exist_ok=True)
         shutil.copy2(out_dir / name, draft / name)
+    try:
+        topics, places = map(list, zip(*read_topics(draft, manifest, edited))) if entries else ([], [])
+    except ValueError as e:
+        raise PublishError(f"{e}, in {out_dir}. Nothing was changed.") from None
     if edited:
         log.info("%d topics were edited by hand; they are kept as they are", len(edited))
-        for name, topic in zip(entries, read_topics(draft, manifest), strict=True):
-            if name in edited:
-                entries[name] |= {"tokens": topic.tokens, "sha1": hashlib.sha1((draft / name).read_bytes()).hexdigest()}
-        manifest["total_tokens"] = sum(t["tokens"] for t in manifest["topics"])
-    write_manifest(manifest, draft)
-    return manifest
+    for k, (e, t) in enumerate(zip(entries, topics)):
+        if e["file"] in edited:
+            entries[k] = describe(e, t, (draft / e["file"]).read_bytes()) | {"edited": True}
+            for name in entries[k]["assets"]:
+                if name not in export.files:
+                    log.warning("%s shows %s, which is not a picture of this document. Downloads won't contain it", e["file"], name)
+            entries[k]["assets"] = [name for name in entries[k]["assets"] if name in export.files]
+        else:
+            e["blocks"] = [b.source.id for b in t.blocks]  # from before blocks were recorded, there are none yet
+    write_manifest(manifest, topics, places, draft)
+    return manifest, topics
 
 
 def _relate_settings(cfg: Config) -> dict:

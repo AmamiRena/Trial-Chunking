@@ -176,7 +176,7 @@ def test_convert_read_map_download_delete(client, ws):
     assert "<h1>Lesson 1</h1>" in topic["html"] and topic["markdown"].startswith("---")
     (ws.library.dir / "my-book" / "01-my-notes.md").write_text("mine")
     with zipfile.ZipFile(io.BytesIO(client.get("/api/documents/my-book/download").content)) as z:
-        assert set(z.namelist()) == {"00_index.md", "graph.json", "manifest.json", *(t["file"] for t in doc["topic_list"])}
+        assert set(z.namelist()) == {"00_index.md", "blocks.jsonl", "graph.json", "manifest.json", *(t["file"] for t in doc["topic_list"])}
     assert client.post("/api/documents/my-book/relate").status_code == 202
     assert wait(client, "my-book")["job"]["status"] == "done"
     assert client.delete("/api/documents/my-book").status_code == 204
@@ -214,15 +214,10 @@ def test_edited_topics_are_kept_when_a_run_would_replace_them(client, ws):
     assert "My own words." in client.get(f"/api/documents/my-book/topics/{file.name}").json()["markdown"]
 
 
-def test_folder_from_before_there_were_revisions(client, ws):
+def test_folder_from_before_there_were_revisions(client, ws, make_legacy):
     doc = add(client)
     out = ws.library.dir / "my-book"
-    manifest = json.loads((out / "manifest.json").read_text())
-    for name in ("schema_version", "export_id", "files"):
-        del manifest[name]
-    (out / "manifest.json").write_text(json.dumps(manifest))
-    (out / "current.json").unlink()
-    shutil.rmtree(out / ".revisions")
+    make_legacy(out)
     old = client.get("/api/documents/my-book").json()
     assert (old["topic_list"], old["graph"], old["has_map"]) == (doc["topic_list"], doc["graph"], True)
     assert client.get(f"/api/documents/my-book/topics/{doc['topic_list'][0]['file']}").status_code == 200

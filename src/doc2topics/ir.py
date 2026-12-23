@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from .evidence import Source
+
 ATOMIC_KINDS = {"table", "formula", "picture", "code"}
 
 
@@ -20,6 +22,11 @@ def _encoder():
         return tiktoken.get_encoding("cl100k_base")
     except Exception:  # offline / tiktoken unavailable -> heuristic below
         return None
+
+
+def token_counter() -> str:
+    """Which way of counting is in use. Counts of different ones don't go together."""
+    return "characters/4" if _encoder() is None else "cl100k_base"
 
 
 def count_tokens(text: str) -> int:
@@ -47,9 +54,12 @@ class Block:
     pinned: bool = False  # heading from the PDF's bookmarks: its level is certain
     guessed: bool = False  # heading whose level was worked out from numbers or font sizes, as the source gave none
     suspect: bool = False  # formula that looks garbled; repair_formulas re-transcribes it from `image`
+    source: Source | None = None  # the block as it was found; made from the values given here if a reader has no other
     tokens: int = 0
 
     def __post_init__(self) -> None:
+        if self.source is None:
+            self.source = Source(self.kind, self.md, self.caption)
         self.refresh()
 
     @property
@@ -95,12 +105,13 @@ def compact_pipe_table(md: str) -> str:
     return "\n".join(rows)
 
 
-def render_picture(b: Block) -> str:
+def picture_link(b: Block) -> str:
     alt = b.caption.replace("\n", " ").replace("]", ")") or "figure"
-    lines = [f"![{alt}]({b.asset})" if b.asset else f"[Figure: {alt}]"]
-    if b.description:
-        lines.append(f"> {b.description}")
-    return "\n".join(lines)
+    return f"![{alt}]({b.asset})" if b.asset else f"[Figure: {alt}]"
+
+
+def render_picture(b: Block) -> str:
+    return picture_link(b) + (f"\n> {b.description}" if b.description else "")
 
 
 @contextmanager
@@ -116,6 +127,15 @@ def opened(image) -> Iterator:
         yield im
 
 
+SPLIT_REASONS = {
+    "start": "text before the first heading",
+    "heading": "a heading of the level at which the document is split",
+    "subheading": "a sub-heading, because the section was too long",
+    "topic_shift": "the subject changes here according to the embeddings, and the section was too long",
+    "size": "the section was too long, and this gave the best sizes",
+}
+
+
 @dataclass
 class Topic:
     """A run of blocks that becomes one output file."""
@@ -124,6 +144,9 @@ class Topic:
     path: list[str]  # breadcrumb of ancestor headings (excluding title)
     blocks: list[Block]
     chapter: int | None = None  # which chapter it is in, counted through the document (see chapter_regions); None = unknown
+    chapter_id: str | None = None  # the block id of the heading that begins this chapter
+    split_reason: str = "heading"  # why it begins where it does, see SPLIT_REASONS
+    oversize_reason: str | None = None  # why it is longer than max_tokens: "long_table", "long_text", ..., "kept_together"
 
     @property
     def tokens(self) -> int:

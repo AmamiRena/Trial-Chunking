@@ -22,11 +22,12 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .ir import Block, Topic
+from .evidence import Source
+from .ir import Block, Topic, count_tokens
 from .run_logging import log_scope
 
 log = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ STAGES = {  # in order; the names are shown to the user
     "render": "Writing topic files",
     "relate": "Linking topics",
 }
-VERSIONS = {**dict.fromkeys(STAGES, 1), "segment": 2}  # raise one when its stage's code changes results, so stored ones are redone
+VERSIONS = {**dict.fromkeys(STAGES, 1), "read": 2, "segment": 3}  # raise one when its stage's code changes results, so stored ones are redone
 
 _BOOKKEEPING = {"record.json", "log.txt"}
 
@@ -50,12 +51,17 @@ class Outcome:
 
     summary: str = ""
     complete: bool = True
+    details: dict = field(default_factory=dict)  # kept in record.json; no reason to run the next stages again
 
 
 @dataclass
 class StageResult:
     folder: Path
     digest: str  # of the output's content; part of the next stage's key
+
+    @property
+    def details(self) -> dict:
+        return read_json(self.folder / "record.json").get("details", {})
 
 
 def write_json(path: Path, data) -> None:
@@ -180,7 +186,7 @@ class StageStore:
                 raise
             if outcome.summary:
                 log.info(outcome.summary)
-            finish("done" if outcome.complete else "incomplete", digest=digest, summary=outcome.summary)
+            finish("done" if outcome.complete else "incomplete", digest=digest, summary=outcome.summary, details=outcome.details)
         return StageResult(folder, digest)
 
     def _key(self, stage: str, settings: dict, given: str) -> str:
@@ -256,12 +262,13 @@ def link_assets(source: Path, target: Path) -> None:
             shutil.copy2(picture, new)
 
 
-_FIELDS = ("kind", "md", "level", "page", "asset", "caption", "description", "size", "pinned", "guessed", "suspect", "tokens")
+_FIELDS = ("kind", "md", "level", "page", "asset", "caption", "description", "size", "pinned", "guessed", "suspect")
 _DEFAULTS = Block(kind="", md="")
 
 
 def _pack(b: Block) -> dict:
-    data = {f: v for f in _FIELDS if (v := getattr(b, f)) != getattr(_DEFAULTS, f) or f in ("kind", "md", "tokens")}
+    data = {f: v for f in _FIELDS if (v := getattr(b, f)) != getattr(_DEFAULTS, f) or f in ("kind", "md")}
+    data["source"] = b.source.as_dict()
     if isinstance(b.image, Path):
         data["image"] = "/".join(b.image.parts[-2:])  # "assets/fig-0001.png", "crops/crop-0001.png"
     return data
@@ -269,9 +276,10 @@ def _pack(b: Block) -> dict:
 
 def _unpack(data: dict, folder: Path) -> Block:
     data = dict(data)
-    image, md, tokens = data.pop("image", None), data["md"], data.pop("tokens")
-    block = Block(**data)
-    block.md, block.tokens = md, tokens  # exactly as stored, whatever Block tidies on creation
+    image = data.pop("image", None)
+    block = Block(**data | {"source": Source.from_dict(data["source"])})
+    if block.md != data["md"]:  # exactly as stored, whatever Block tidies on creation
+        block.md, block.tokens = data["md"], count_tokens(data["md"])
     if image and (folder / image).exists():
         block.image = folder / image
     return block
@@ -286,10 +294,14 @@ def load_blocks(folder: Path) -> tuple[list[Block], str | None]:
     return [_unpack(b, folder) for b in data["blocks"]], data["title"]
 
 
+_TOPIC_FIELDS = ("title", "path", "chapter", "chapter_id", "split_reason", "oversize_reason")
+
+
 def save_topics(folder: Path, topics: list[Topic]) -> None:
-    write_json(folder / "topics.json", {"topics": [{"title": t.title, "path": t.path, "chapter": t.chapter, "blocks": [_pack(b) for b in t.blocks]} for t in topics]})
+    packed = [{f: getattr(t, f) for f in _TOPIC_FIELDS} | {"blocks": [_pack(b) for b in t.blocks]} for t in topics]
+    write_json(folder / "topics.json", {"topics": packed})
 
 
 def load_topics(folder: Path) -> list[Topic]:
     data = json.loads((folder / "topics.json").read_text(encoding="utf-8"))
-    return [Topic(t["title"], t["path"], [_unpack(b, folder) for b in t["blocks"]], t["chapter"]) for t in data["topics"]]
+    return [Topic(**{**t, "blocks": [_unpack(b, folder) for b in t["blocks"]]}) for t in data["topics"]]

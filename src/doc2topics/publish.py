@@ -27,9 +27,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .render.blocks import BLOCKS_FILE, check_blocks, read_blocks
 from .stages import read_json, sha256_of, write_json
 
-SCHEMA_VERSION = 1  # of manifest.json and current.json; raised when a field changes its meaning
+SCHEMA_VERSION = 2  # of an export; since 2 it always has blocks.jsonl. Raised when a field changes its meaning
+_POINTER_VERSION = 1  # of current.json
 CURRENT, MANIFEST, INDEX, GRAPH = "current.json", "manifest.json", "00_index.md", "graph.json"
 
 _REVISIONS, _JOURNAL = ".revisions", "journal.json"
@@ -80,6 +82,14 @@ class Export:
         path = self.path(GRAPH)
         return read_json(path) or None if path else None
 
+    def blocks(self) -> dict[str, dict]:
+        """Block id -> its record (see render/blocks.py). Empty for an export from before there were any."""
+        path = self.path(BLOCKS_FILE)
+        try:
+            return {r["block_id"]: r for r in read_blocks(path)} if path else {}
+        except ValueError as e:
+            raise PublishError(f"{e}, in {self.root}. Convert the document again to restore it.") from None
+
     def write_zip(self, target: Path) -> None:
         """What belongs to the export: no notes, stored stages, original file or other versions."""
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -91,9 +101,14 @@ class Export:
 # -- reading
 
 
-def resolve_export(out_dir: str | Path) -> Export | None:
-    """The version to read now. Keep the result for as long as things have to fit together: a page, a download."""
+def resolve_export(out_dir: str | Path, export_id: str | None = None) -> Export | None:
+    """The version to read now. Keep the result for as long as things have to fit together: a page, a download.
+
+    With ``export_id`` that version, to look up what somebody cited from it; None if it isn't stored any more.
+    """
     out_dir = Path(out_dir)
+    if export_id is not None:
+        return _open(_revision(out_dir, export_id)) if _ID.fullmatch(export_id) else None
     current = _current_id(out_dir)
     # without a revision: written before there were any, or somebody deleted them to save space
     return (_open(_revision(out_dir, current)) if current else None) or _open(out_dir)
@@ -131,7 +146,7 @@ def _current_id(out_dir: Path) -> str | None:
 
 def _set_current(out_dir: Path, export_id: str) -> None:
     with begin_export(out_dir) as folder:  # written there, so that a crash leaves nothing among the plain files
-        write_json(folder / CURRENT, {"schema_version": SCHEMA_VERSION, "export_id": export_id, "path": f"{_REVISIONS}/{export_id}"})
+        write_json(folder / CURRENT, {"schema_version": _POINTER_VERSION, "export_id": export_id, "path": f"{_REVISIONS}/{export_id}"})
         os.replace(folder / CURRENT, out_dir / CURRENT)
 
 
@@ -304,6 +319,8 @@ def _problems(folder: Path, manifest: dict) -> list[str]:
     out += [f"{t['file']} doesn't match its sha1" for t in topics if t["file"] in found and hashlib.sha1((folder / t["file"]).read_bytes()).hexdigest() != t.get("sha1")]
     if manifest.get("export_id") != _export_id(manifest):
         out.append(f"{MANIFEST} was changed")
+    if not out and manifest["schema_version"] >= 2:
+        out += check_blocks(folder, topics)
     return out + (_graph_problems(read_json(folder / GRAPH), topics) if GRAPH in found else [])
 
 

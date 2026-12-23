@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from doc2topics.config import ChunkingConfig
-from doc2topics.ir import Block, Topic
+from doc2topics.ir import SPLIT_REASONS, Block, Topic
 from doc2topics.segment import segment
 from doc2topics.segment.semantic import make_units, merge_undersized, partition, split_oversized
 
@@ -51,7 +51,31 @@ def test_split_respects_max_tokens_without_embedder():
 def test_single_atomic_unit_is_never_split():
     big_table = Block(kind="table", md="| a |\n|---|\n" + "| 1 |\n" * 500)
     topic = Topic(title="T", path=[], blocks=[big_table])
-    assert split_oversized(topic, None, ChunkingConfig(max_tokens=100, min_tokens=10)) == [topic]
+    (whole,) = split_oversized(topic, None, ChunkingConfig(max_tokens=100, min_tokens=10))
+    assert whole.blocks == [big_table] and whole.oversize_reason == "long_table"
+
+
+def test_topics_say_why_they_begin_and_why_they_are_too_long(fake_embedder):
+    def body(word, n=1):
+        return [para(word, 60) for _ in range(n)]
+
+    blocks = [*body("alpha"), H("Bonds"), *body("alpha"), H("Swaps"), *body("alpha"), H("Loans"), *body("alpha", 6), *body("beta", 6)]
+    blocks += [H("Risk"), *body("alpha", 3), H("Default", 2), *body("beta", 3), H("Prices", 2)]
+    blocks += [para("alpha", 60), Block("formula", "$$\nx = " + "y + " * 60 + "z\n$$"), Block("table", "| a |\n|---|\n" + "| 1 |\n" * 150)]
+    topics = segment(blocks, ChunkingConfig(split_level="auto", max_tokens=400, min_tokens=20), fake_embedder, "Book")
+    assert [(t.title, t.split_reason, t.oversize_reason) for t in topics] == [
+        ("Book", "start", None),
+        ("Bonds", "heading", None),
+        ("Swaps", "heading", None),
+        ("Loans", "heading", None),
+        ("Loans (part 2)", "topic_shift", None),
+        ("Risk", "heading", None),
+        ("Default", "subheading", None),
+        ("Prices", "subheading", "long_table"),
+    ]
+    assert {t.split_reason for t in topics} <= SPLIT_REASONS.keys()
+    long = Topic("Long", [], body("alpha", 12))
+    assert [t.split_reason for t in split_oversized(long, None, ChunkingConfig(max_tokens=400, min_tokens=20))] == ["heading", "size"]
 
 
 def test_bare_heading_merges_into_following_topic(fake_embedder):
@@ -87,6 +111,10 @@ def test_piece_starting_with_subheading_keeps_section_in_breadcrumb():
 # -- where to cut
 
 
+def cuts(*args):
+    return [(lo, hi) for lo, hi, _ in partition(*args)]
+
+
 def H(text, level=1):
     return Block(kind="heading", md=text, level=level)
 
@@ -94,7 +122,7 @@ def H(text, level=1):
 @pytest.mark.parametrize("dists", [np.zeros(5), np.full(5, 0.3), 0.3 + np.array([3, -2, 5, 1, 4]) * 1e-9], ids=["zero", "constant", "noise"])
 @pytest.mark.parametrize("semantic", [True, False])
 def test_equal_distances_give_balanced_pieces(dists, semantic):
-    assert partition([300] * 6, dists, ChunkingConfig(min_tokens=200, max_tokens=1500), semantic) == [(0, 3), (3, 6)]
+    assert cuts([300] * 6, dists, ChunkingConfig(min_tokens=200, max_tokens=1500), semantic) == [(0, 3), (3, 6)]
 
 
 def test_an_embedder_without_an_opinion_is_like_none():
@@ -122,7 +150,7 @@ def test_an_embedder_without_an_opinion_is_like_none():
 )
 def test_shifts(sizes, dists, options, expected):
     cfg = ChunkingConfig(**{"min_tokens": 100, "max_tokens": 5000, **options})
-    assert partition(sizes, np.array(dists), cfg, True) == expected
+    assert cuts(sizes, np.array(dists), cfg, True) == expected
 
 
 def test_every_block_stays_once_and_in_order(fake_embedder, caplog):

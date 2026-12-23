@@ -15,11 +15,12 @@ import logging
 import re
 import shutil
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from pathlib import Path
 
 from ..config import PdfConfig
+from ..evidence import Location
 from ..ir import Block
 from ..render.markdown import slugify
 from .assets import AssetWriter
@@ -77,7 +78,7 @@ def ocr_to_blocks(
         file = _page_file(folder, n)
         page_blocks = blocks_from_markdown(file.read_text(encoding="utf-8"), file.parent, assets)
         for b in page_blocks:
-            b.page = n
+            b.page, b.source = n, replace(b.source, locations=(Location(page=n),))
         _append_page(blocks, page_blocks)
     return blocks
 

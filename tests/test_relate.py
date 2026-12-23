@@ -1,5 +1,6 @@
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -11,8 +12,10 @@ from typer.testing import CliRunner
 from doc2topics import requirements_check
 from doc2topics.cli import app
 from doc2topics.config import ChunkingConfig, Config, RelateConfig
+from doc2topics.evidence import Location, Source
 from doc2topics.ir import Block, Topic
-from doc2topics.pipeline import convert
+from doc2topics.pipeline import convert, relate_again
+from doc2topics.publish import PublishError, resolve_export
 from doc2topics.relate import build_graph
 from doc2topics.relate.concepts import expand_abbreviation, is_term, normalize_formula
 from doc2topics.relate.graph import topic_keys
@@ -346,6 +349,118 @@ def test_convert_writes_graph_and_relate_rebuilds_the_same_one(fixtures_dir, tmp
 
     convert(fixtures_dir / "sample.epub", tmp_path, Config.load(None, **OFFLINE, relate={"enabled": False}))
     assert not graph_file.exists()  # a stale map would point at old files
+
+
+def scanned(tmp_path, monkeypatch, blocks, out="out"):
+    """Converts these blocks, as if they had been read from a PDF, and returns the folder."""
+    monkeypatch.setattr("doc2topics.pipeline.load_blocks", lambda *a: ([replace(b) for b in blocks], "Book"))
+    (tmp_path / "a.md").write_text("x")
+    convert(tmp_path / "a.md", tmp_path / out, Config.load(None, chunking={"split_level": 1, "min_tokens": 0}))
+    return tmp_path / out
+
+
+def page(kind, text, n=1, **more):
+    return Block(kind, text, page=n, source=Source(kind, text, more.get("caption", ""), locations=(Location(n, (72.0, 90.0, 300.0, 99.5)),)), **more)
+
+
+# what a layout model reports, and Markdown would take for something else
+LIKE_MARKDOWN = [
+    page("text", "Duration is defined as price sensitivity."),
+    page("heading", "Convexity", 2, level=1),
+    page("text", "1. Convexity is defined as the curvature. See Figure 1.", 2),
+    page("text", "Two parts:\n\nDuration and yield.", 2),
+    page("table", "| a |\n|---|\n| Duration |", 3, caption="Table 1: Terms"),
+    page("picture", "", 3, caption="Figure 1: Curve", asset="assets/fig-0001.png", description="Convexity of a bond."),
+]
+
+
+def test_a_rebuilt_map_is_the_same_where_markdown_says_less(tmp_path, monkeypatch, make_legacy):
+    out = scanned(tmp_path, monkeypatch, LIKE_MARKDOWN[:-1])
+    names = ("graph.json", "blocks.jsonl", "manifest.json", "01-book.md", "02-convexity.md")
+    before = {n: (out / n).read_bytes() for n in names}
+    (out / "graph.json").unlink()
+    relate_again(out, Config())
+    assert {n: (out / n).read_bytes() for n in names} == before
+
+    make_legacy(out)  # without records there are only the Markdown files
+    relate_again(out, Config())
+    records = [json.loads(line) for line in (out / "blocks.jsonl").read_text().splitlines()]
+    assert {r["origin"] for r in records} == {"legacy_markdown"} and [r["kind"] for r in records].count("list") == 1
+    assert {n: (out / n).read_bytes() for n in names[3:]} == {n: before[n] for n in names[3:]}
+    pages = [t["pages"] for t in json.loads((out / "manifest.json").read_text())["topics"]]
+    assert pages == [[1, 1], [2, 3]]  # nothing in these files was changed, so this still holds
+
+
+def edit(out, name, old, new):
+    text = (out / name).read_bytes()
+    assert text.count(old.encode()) == 1
+    (out / name).write_bytes(text.replace(old.encode(), new.encode()))
+    return (out / name).read_bytes()
+
+
+def test_an_edited_topic_keeps_the_evidence_of_what_is_still_there(tmp_path, monkeypatch):
+    words = ["Yields rise.", "The coupon is 5%.", "Note.", "Prices fall.", "Note.", "- one\n- two", "Spreads widen."]
+    out = scanned(tmp_path, monkeypatch, [page("list" if w[0] == "-" else "text", w, n) for n, w in enumerate(words, 1)])
+    old = resolve_export(out).blocks()
+    ids = [*old]
+    data = edit(out, "01-book.md", "The coupon is 5%.\n\nNote.", "The coupon is 0.5%.\n\n![mine](https://example.com/a.png)\n\n#  My heading ##")
+    relate_again(out, Config())
+
+    export = resolve_export(out)
+    (topic,), records = export.manifest["topics"], export.blocks()
+    assert (out / "01-book.md").read_bytes() == data and topic["edited"] and topic["assets"] == []
+    assert [i if i in old else None for i in topic["blocks"]] == [ids[0], None, None, None, *ids[3:]]  # the other "Note." is the second one
+    for i in ids[3:]:
+        assert {k: v for k, v in records[i].items() if k != "spans"} == {k: v for k, v in old[i].items() if k != "spans"}
+    lines = data.decode().splitlines()
+    new = [records[i] for i in topic["blocks"][1:4]]
+    assert [(r["kind"], r["text"], r["origin"]) for r in new] == [
+        ("text", "The coupon is 0.5%.", "edited_markdown"),
+        ("picture", "![mine](https://example.com/a.png)", "edited_markdown"),
+        ("heading", "My heading", "edited_markdown"),
+    ]
+    for r in new:  # their only source is the file itself
+        ((place,), (span,)) = r["locations"], r["spans"]
+        first, last = place["lines"]
+        assert place["artifact"] == "01-book.md" and "page" not in place
+        assert r["original"] == "\n".join(lines[first - 1 : last]) == data[span["start"] : span["end"]].decode()
+    assert export.manifest["quality"] == {"blocks": 8, "origins": {"edited_markdown": 3, "source": 5}, "without_location": 0, "needs_review": []}
+
+    again = export.manifest["export_id"]
+    relate_again(out, Config())
+    assert resolve_export(out).manifest["export_id"] == again
+
+
+def test_unclear_and_unverifiable_places_are_dropped(tmp_path, monkeypatch):
+    out = scanned(tmp_path, monkeypatch, [page("text", "Note.", 1), page("text", "Note.", 2), page("text", "A long story.", 7)])
+    edit(out, "01-book.md", "Note.\n\nNote.\n\nA long story.", "Note.\n\nA short story.")
+    relate_again(out, Config())
+    export = resolve_export(out)
+    assert {r["origin"] for r in export.blocks().values()} == {"edited_markdown"}
+    assert export.manifest["topics"][0]["pages"] is None and "|  |  |" in (out / "00_index.md").read_text()
+
+
+@pytest.mark.parametrize("newline", ["\r\n", "\r"])
+def test_edited_topics_with_other_line_ends(tmp_path, monkeypatch, newline):
+    out = scanned(tmp_path, monkeypatch, [page("heading", "Zinsen ä", level=1), page("text", "Größe 债券."), page("formula", "$$\nx = 1\n$$"), page("text", "Ende.")])
+    name = "01-zinsen-a.md"
+    data = (out / name).read_bytes().replace(b"\n", newline.encode())
+    (out / name).write_bytes(data)
+    relate_again(out, Config())  # checks every place before it is published
+    records = [*resolve_export(out).blocks().values()]
+    assert (out / name).read_bytes() == data
+    assert [(r["text"], r["origin"]) for r in records] == [
+        ("Zinsen ä", "source"), ("Größe 债券.", "source"), ("$$\nx = 1\n$$", "edited_markdown"), ("Ende.", "source"),
+    ]  # fmt: skip
+
+
+def test_a_topic_that_is_no_text_any_more(tmp_path, monkeypatch):
+    out = scanned(tmp_path, monkeypatch, [page("text", "Note.")])
+    (out / "01-book.md").write_bytes(b"\xff\xfe")
+    before = (out / "manifest.json").read_bytes()
+    with pytest.raises(PublishError, match="01-book.md is not UTF-8 text"):
+        relate_again(out, Config())
+    assert (out / "manifest.json").read_bytes() == before
 
 
 def test_relate_reuses_the_vectors_of_convert(fake_embedder, tmp_path, monkeypatch, available):
