@@ -18,7 +18,7 @@ from .config import Config, explain_errors
 from .evidence import match_blocks
 from .ingest.ocr import OcrError
 from .ingest.pages import PageRangeError, ReadingError
-from .publish import PublishError, resolve_export
+from .publish import PublishError, resolve_export, restore_export, stored_versions
 from .render.markdown import slugify
 from .requirements_check import RequirementError
 from .segment.embeddings import EmbeddingError
@@ -182,6 +182,24 @@ def _blocks(export) -> dict[str, dict]:
 
 
 @app.command()
+def restore(
+    out_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Output folder of a `convert`."),
+    version: Optional[str] = typer.Argument(None, help="The version to go back to. Without it, the stored ones are listed."),
+) -> None:
+    """Make an earlier version the current one again. The others stay stored."""
+    if version:
+        with _errors_as_message():
+            manifest = restore_export(out_dir, version)
+        typer.echo(f"{version} is the current version again: {len(manifest['topics'])} topics")
+        return
+    current = resolve_export(out_dir)
+    for export in (found := stored_versions(out_dir)):
+        mark = "*" if current and export.root == current.root else " "
+        typer.echo(f"{mark} {export.root.name:<28}  {export.written:%Y-%m-%d %H:%M}  {len(export.manifest['topics']):>5} topics")
+    typer.echo("* = the current version" if found else f"{out_dir} has no stored versions.")
+
+
+@app.command()
 def stages(
     out_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Output folder of a `convert`."),
     log: Optional[str] = typer.Option(None, help=f"Print the latest log of one stage: {' | '.join(STAGES)}"),
@@ -208,7 +226,7 @@ def serve(
     config: Optional[Path] = typer.Option(None, "--config", "-c", help="Settings file the web app edits (default: ./config.yaml)."),
     out: Optional[Path] = typer.Option(None, "--out", "-o", help="Folder with the converted documents (default: ./out)."),
 ) -> None:
-    """Run the web app and HTTP API (needs the [api] extra)."""
+    """Run the web app and HTTP API (needs the extra "api")."""
     import uvicorn
 
     if config:

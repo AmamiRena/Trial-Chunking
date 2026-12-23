@@ -26,17 +26,16 @@ _JOINED = 2  # how join_documents puts a paragraph together that runs over two b
 
 
 def _skip_torch_compile_if_unsupported() -> None:
-    """Docling calls torch.compile on Python < 3.14, but torch < 2.4 has no Dynamo for Python 3.12+.
+    """Docling calls torch.compile on Python < 3.14, which doesn't work with torch < 2.4.
 
-    That combination is forced on Intel Macs (torch 2.2.2 is the last x86_64 macOS wheel), so
-    there we make torch.compile a no-op: the models run eagerly, which is what CPU does anyway.
+    Intel Macs can't have a newer one (torch 2.2.2 is the last x86_64 macOS wheel). It has no Dynamo for Python 3.12+.
+    Before that it compiles, but with another OpenMP library than its own, and the formula model then waits forever.
+    So there we make torch.compile a no-op: the models run eagerly, with the same results.
     """
-    import sys
-
     import torch
 
     major, minor = (int(x) for x in torch.__version__.split(".")[:2])
-    if sys.version_info >= (3, 12) and (major, minor) < (2, 4):
+    if (major, minor) < (2, 4):
         torch.compile = lambda model=None, *args, **kwargs: model if model is not None else (lambda m: m)
     if not hasattr(torch.compiler, "is_compiling"):  # added in torch 2.3; newer transformers call it
         torch.compiler.is_compiling = lambda: False
@@ -119,7 +118,7 @@ def convert_cached(src: Path, cfg: PdfConfig, cache_file: Path, batch_pages: int
             log.info("Pages %d-%d read (up to %d)", n, last, pages[-1])
         n = last + 1
     del converter
-    if not parts:
+    if unread and not any(part.texts or part.tables or part.pictures for part in parts):  # it may still list the pages
         raise ReadingError(f"docling could not read any page of {src.name}: {problem}")
     doc = join_documents(parts)
     if unread:

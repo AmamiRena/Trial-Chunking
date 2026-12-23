@@ -1,0 +1,38 @@
+# What a careful reader finds in handbook.md. Written by hand from the source, not taken from the program's output.
+
+# kind, first and last line in the source, the topic it belongs to, how it begins
+blocks:
+  - [heading, 1, 1, Chapter 1 Lending, Chapter 1 Lending]
+  - [text, 3, 3, Chapter 1 Lending, A lender gives away money today]
+  - [heading, 5, 5, 1.1 Loan to value, 1.1 Loan to value]
+  - [text, 6, 6, 1.1 Loan to value, The loan-to-value ratio (LTV) is]
+  - [formula, 7, 9, 1.1 Loan to value, "$$\nLTV = \\frac{L}{V}\n$$"]
+  - [text, 10, 10, 1.1 Loan to value, where L is the loan]
+  - [table, 12, 15, 1.1 Loan to value, "| Borrower | Highest LTV |"]
+  - [text, 17, 17, 1.1 Loan to value, "*Table 1.1: Limits by borrower*"]
+  - [heading, 19, 19, Summary, Summary]
+  - [text, 21, 21, Summary, The larger the share]
+  - [heading, 23, 23, Chapter 2 Insurance, Chapter 2 Insurance]
+  - [heading, 25, 25, 2.1 What is covered, 2.1 What is covered]
+  - [text, 27, 27, 2.1 What is covered, Mortgage insurance pays the lender]
+  - [picture, 29, 29, 2.1 What is covered, "![Figure 2.1: Losses by year]"]
+  - [text, 31, 31, 2.1 What is covered, Losses peak in the third year]
+  - [picture, 33, 33, 2.1 What is covered, "[Figure: Figure 2.2: Claims by region]"]
+  - [heading, 35, 35, Summary, Summary]
+  - [text, 37, 37, Summary, Insurance moves a loss]
+
+# term: first and last line of the definition
+definitions:
+  LTV: [7, 9]
+not_found:  # the rules don't see that "ratio" belongs to the long form
+  loan-to-value ratio: [6, 6]
+
+# from, to, the words that say so
+references:
+  - [2.1 What is covered, 1.1 Loan to value, section 1.1]
+
+# the source lacks claims.png
+gaps:
+  - [33, 33, missing_picture]
+
+exception: Loans above the limits of Section 1.1 are never covered.

@@ -108,7 +108,7 @@ article { background: var(--surface); border-inline: 1px solid var(--line); min-
 .prose img { max-width: 100%; height: auto; background: #fff; border-radius: 4px; }
 .prose blockquote { margin: 0.85em 0 0; padding-left: 14px; border-left: 2px solid var(--line); color: var(--muted); font-size: 15px; }
 .prose pre { overflow-x: auto; padding: 12px; background: var(--bg); border-radius: 6px; font-size: 14px; }
-.formula { overflow-x: auto; padding: 6px 0; }
+.formula { overflow: auto hidden; padding: 8px 0; }
 /* fonts with real math metrics; the bare "math" keyword falls back to Times on macOS */
 math { font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", "Noto Sans Math", math; }
 .formula math { font-size: 1.12em; }

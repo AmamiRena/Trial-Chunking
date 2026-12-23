@@ -12,7 +12,8 @@ out/fixed-income/
   assets/fig-0001.png
   manifest.json      # id, title, breadcrumb, pages, tokens, file, assets, sha1 per topic; checksums of all files
   blocks.jsonl       # for every paragraph, formula, ...: its place in the source and in these files
-  graph.json         # relationship map: how the topics depend on and refer to each other
+  graph.json         # relationship map: how the topics refer to each other and which terms they share
+  concepts.jsonl     # every term of the document, with each place where it is defined or named
   current.json       # which stored version these files are (see "Output folder")
 ```
 
@@ -44,7 +45,8 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
 - **Checked first**: settings out of range, missing packages and missing keys are reported before anything is read or
   uploaded, on the command line, in the web app and in the API.
 - **Your files are safe**: a conversion replaces only files it wrote and nobody edited, and readers get the version
-  before or the new one, never a mixture, even if the program is killed ([details](#output-folder)).
+  before or the new one, never a mixture, even if the program is killed. `doc2topics restore` goes back to an earlier
+  version ([details](#output-folder)).
 - **Every passage can be traced back**: `blocks.jsonl` says for each paragraph, formula, table and picture where it was
   in the source and which bytes of which topic file show it. What you cite can still be looked up after the document was
   converted again ([details](#sources-and-citations)).
@@ -62,6 +64,11 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
   settings changed ([details](#stages)).
 - **Bounded memory**: books are read a few pages at a time and pictures stay on disk
   ([details](#memory-and-requests)).
+- **Every term with its places**: `concepts.jsonl` lists all terms the text defines, and each passage that defines or
+  names one. The map shows those that link topics, and says of every link what it rests on
+  ([details](#terms-and-where-they-are-named)).
+- **References find their target**: with a "Figure 1" in every chapter, the one of the same chapter is meant. Where that
+  can't be told, the map lists the candidates instead of guessing.
 - **Terms without definitions**: `relate.term_model: gliner2` also links terms a text uses but never defines
   ([details](#terms-that-are-never-defined)).
 - **OCR engines**: scanned PDFs can be read by **PaddleOCR** (local) or **Mistral OCR** (online) instead of docling
@@ -71,8 +78,9 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
   references, shared concepts and embedding similarity ([details](#relationship-map)).
 - **`doc2topics relate <folder>`** rebuilds the map from existing output, without converting again.
 - **`relate:` section in `config.yaml`**: each kind of link can be switched off or tuned ([settings](#settings)).
-- Code in `src/doc2topics/relate/`: `links.py` (structure, references), `concepts.py` (defined and used
-  terms), `similar.py` (embeddings), `terms.py` (term model), `graph.py` (assembles and saves the map). Tests in `tests/test_relate.py`.
+- Code in `src/doc2topics/relate/`: `links.py` (structure, references), `concepts.py` (which wordings define a term),
+  `inventory.py` (all terms and their places), `similar.py` (embeddings), `terms.py` (term model), `graph.py` (chooses what
+  the map shows and saves it). Tests in `tests/test_relate.py`, `tests/test_inventory.py` and `tests/test_terms.py`.
 
 ## How it works
 
@@ -96,11 +104,12 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
    However deep the split, every topic keeps all the headings above it (part > chapter > section) in `path`.
 5. **Render** compact Markdown + `00_index.md` + `manifest.json`, and `blocks.jsonl` with the place of every passage in the
    source and in the topic files.
-6. **Relate**: link the topics to each other in `graph.json` (see below).
+6. **Relate**: collect the terms in `concepts.jsonl` and link the topics to each other in `graph.json` (see below).
 7. **Publish** all of it in one step ([details](#output-folder)).
 
 In `src/doc2topics/segment/`: `structural.py` (headings), `semantic.py` (splits and merges), `windows.py` (what a model
-gets to read), `embeddings.py` and `vector_cache.py` (asking for vectors and keeping them).
+gets to read), `embeddings.py` and `vector_cache.py` (asking for vectors and keeping them). `optimal.py` is an experiment
+that nothing uses: another way to split, which wasn't [better by enough](#tests).
 
 Providers are pluggable through config (LangChain `Embeddings` / chat models): embeddings
 `none | local | openai | voyage | openrouter`, picture captions `none | local | anthropic | openai | openrouter`.
@@ -190,7 +199,8 @@ the web app shows them, and the manifest has them as `quality`:
 **Missing pages.** If docling can't read some pages, the others are still converted, and the result is a preview. If you have
 a complete version already, that one stays: the command ends with an error that names the pages, and the preview is stored in
 `.revisions/`. The next run only reads the missing batches again, and its result replaces the preview once all pages are there.
-The other OCR engines stop with an error instead, and go on from there in the next run.
+If nothing at all could be read, the command ends with docling's reason and publishes nothing. The other OCR engines make no
+previews: they stop with an error, and go on from there in the next run.
 
 **Single passages.** The manifest lists the ids of the blocks that need a look, and `blocks.jsonl` has the reason:
 
@@ -223,7 +233,11 @@ without a change creates nothing new.
 - **One conversion at a time** writes to a folder; a second one, also from the web app, ends with a message.
 - **After a crash** the next command restores the version before. `convert` with `--until` up to `segment` only fills the
   stored stages and leaves the published files as they are.
-- **Folders from earlier versions** are stored as they are (`.revisions/adopted-…`) before anything is replaced.
+- **Going back**: `doc2topics restore <folder>` lists the stored versions, and with the name of one after it, that one
+  becomes the current version again. Edited topics stop it, as they stop a conversion. The next `convert` publishes what
+  your settings give, so change those as well if they were the reason.
+- **Folders from earlier releases** are stored as they are (`.revisions/adopted-…`) before anything is replaced, and can be
+  restored, too.
 - **Disk space**: old versions are never deleted by themselves. Any folder in `.revisions/` that `current.json` doesn't name can go.
 
 A program that reads several files should take them from the version named in `current.json`. The plain files are replaced
@@ -300,11 +314,12 @@ Topic numbers, file names and the keys of the map can change with every conversi
 | `batch_pages` | `16` | PDF pages docling holds in memory at once; each batch is stored, so a crash loses at most one |
 
 They change how long a document takes, not its topics; lower `batch_pages` if memory runs out. The command line has
-`--max-requests` and `--batch-pages`. Local models always handle one picture at a time.
+`--max-requests` and `--batch-pages`. Local models always handle one picture at a time. `similar` links need neither a
+table of all pairs nor the disk: 10,000 topics took 5–9 seconds and about 60 MB besides their vectors.
 
 ## Install
 
-Python 3.10–3.13 (docling/torch don't support 3.14 yet).
+Python 3.10–3.13 (docling/torch don't support 3.14 yet). [Tested](RELEASING.md) with 3.10 and 3.12 on an Intel Mac.
 
 ```bash
 python3.12 -m venv .venv
@@ -317,7 +332,7 @@ python3.12 -m venv .venv
 `pip install -e .` alone is enough to convert with the default settings; reading PDFs still downloads docling's layout
 weights once. The extras add local models (`local`), the web app (`api`) and the tests (`dev`). Add `openai`, `anthropic`,
 `voyage` or `openrouter` for API providers. **Intel Macs (macOS 13)** need Python 3.12 or older and the pinned versions
-that still work with the last torch built for them:
+that still work with the last torch built for them. Without those, PDFs can't be read there:
 
 ```bash
 .venv/bin/pip install -e ".[local,api,dev]" -c constraints-macos-intel.txt --only-binary=docling-parse,torch,torchvision,opencv-python-headless
@@ -419,7 +434,8 @@ Open http://localhost:8000. It needs the `api` extra and, like the command line,
   run only; convert again with new settings; rebuild the map; download or delete. Documents converted on the
   command line ask for their original file once before converting again.
 - **Topics / Map**: read topics with formulas, tables and pictures, next to the topics they are linked to. The map
-  draws `graph.json` as arcs beside the topics in reading order; select a topic to see the text behind each link.
+  draws `graph.json` as arcs beside the topics in reading order; select a topic to see the text behind each link. "Uses
+  earlier definition" means that a term is defined there. "Related mention" means that both only name it.
 - **Stages**: what each stage stored, its status, time, settings and log, also after a failed conversion. Delete single
   results, all of them, or the saved pages and answers of an engine (it says when getting those again may cost money).
 - **Settings**: every value in `config.yaml`. Saving changes only the edited values and keeps your comments.
@@ -457,20 +473,26 @@ All links come from text rules, except `similar`, which uses the configured embe
 | `parent` | `dst` is the nearest enclosing section that is a topic itself |
 | `continues` | `src` is "(part k)" of a split section, `dst` the part before it |
 | `references` | `src` says "see Section 3.2", "Figure 4", "Eq. (5)", which is in `dst` |
-| `prerequisite` | `src` uses a term that `dst` defined earlier; never forms a cycle |
+| `prerequisite` | `src` uses a term that `dst` defined earlier; never forms a cycle. It doesn't mean that `dst` has to be read first |
 | `defined_later` | `src` uses a term that is only defined further on, in `dst` |
 | `also_defines` | both define the same term; `dst` is the earlier one |
 | `similar` | both are about the same thing, by embeddings; works both ways, `dst` is the earlier one |
 
 ```json
-{"src": "355e512489", "dst": "ed4e90c5fd", "type": "prerequisite", "method": "concept", "confidence": 0.95,
- "via": ["ltv"], "evidence": "Driven mainly by LTV: higher LTV → higher expected loss."}
+{"src": "a7e7a369d1", "dst": "ec41af53e1", "type": "prerequisite", "method": "concept", "confidence": 0.6, "inferred": true,
+ "via": ["conditional-prepayment-rate"], "evidence_role": "definition",
+ "evidence": "A high CPR shortens the average life of a pool, and so does refinancing.",
+ "block_id": "5a32e8842d790744", "target_block_id": "668b184696c44464"}
 ```
 
-- A term becomes a concept only where the text visibly defines it: the left side of a formula
-  (`CPR = 1-(1-SMM)^12`, which also records that CPR `depends_on` SMM), "Term : meaning", a heading,
-  "X is defined as ...", or "Long Form (LF)". `confidence` is set per method in the config; it is not a probability.
-- `concepts` lists only terms that connect something: found in several topics, or part of a formula dependency.
+- `inferred` is `false` for what the document says itself (its structure and references) and `true` for what was concluded
+  from shared terms or similarity.
+- `evidence_role` says what `dst` has of the term: a `definition`, only a `heading` that names it, or a `mention`
+  ([term model](#terms-that-are-never-defined)). `block_id` and `target_block_id` lead to both passages in
+  [`blocks.jsonl`](#sources-and-citations).
+- `confidence` is the weight that the settings give to this kind of evidence. It ranks links and is no probability.
+- `concepts` lists the terms that connect something: found in several topics, or part of a formula dependency, but not in more
+  than `max_concept_share` of all topics. The others are in [`concepts.jsonl`](#terms-and-where-they-are-named).
 - `similar` links carry a `score`: cosine similarity after subtracting the document's average vector,
   which stops summaries from resembling everything. Scores near 0 are weak, and only comparable within
   one document and model. A link needs both topics to be in each other's `max_similar_edges` nearest and
@@ -478,7 +500,12 @@ All links come from text rules, except `similar`, which uses the configured embe
   Documents with fewer than `similar_min_topics` topics get none.
 - Node `key`s come from breadcrumb and title. They usually stay when the document is split in another way, file numbers
   don't; but another topic of the same title before it changes them, so don't use them as [citations](#sources-and-citations).
-- `unresolved_references` lists references whose target isn't in this document.
+- A reference leads to the figure, table, equation or heading of that number; if there are several, to the one in the
+  smallest section around both. `unresolved_references` lists the others: with `candidates` if several fit equally well,
+  without if there is none in this document. "Chapter 3" is a heading or line that says so, or "3 Bonds" if no heading of the
+  document says "Chapter".
+- Expect one link in four through a shared term to be wrong: 51 of 70 were right in random samples from two long documents.
+  Most of the others came from general words that are headings somewhere, such as "Exposure", "Hard" or "Interview Questions".
 - Fix wrong or missing links with `relate.ignore` and `relate.aliases` in the config, then rebuild the
   map from the existing output (converts nothing). Pass the same config as for `convert`: its embeddings
   are cached in `.cache/`, so nothing is embedded again. `--embeddings none` skips the `similar` links:
@@ -487,7 +514,48 @@ All links come from text rules, except `similar`, which uses the configured embe
 .venv/bin/doc2topics relate out/book -c config.yaml
 ```
 
-Long prose without explicit definitions yields few concepts; there the `similar` links carry the map, or:
+Long prose without explicit definitions yields few concepts; there the `similar` links carry the map, or the
+[term model](#terms-that-are-never-defined).
+
+### Terms and where they are named
+
+`concepts.jsonl` has one record per line for every term, however often it is named and even if only one topic has it:
+
+```json
+{"schema_version": 1, "id": "conditional-prepayment-rate", "label": "Conditional Prepayment Rate", "kind": "term",
+ "aliases": ["CPR"],
+ "occurrences": [
+  {"block_id": "668b184696c44464", "part": "text", "start": 0, "end": 27, "surface": "Conditional Prepayment Rate",
+   "topic": "ec41af53e1", "role": "definition", "method": "abbreviation", "confidence": 0.6, "definition": [0, 33]},
+  {"block_id": "668b184696c44464", "part": "text", "start": 29, "end": 32, "surface": "CPR",
+   "topic": "ec41af53e1", "role": "mention", "method": "match"},
+  {"block_id": "5a32e8842d790744", "part": "text", "start": 7, "end": 10, "surface": "CPR",
+   "topic": "a7e7a369d1", "role": "mention", "method": "match"}]}
+```
+
+- A term gets in if the text visibly defines it: as the left side of a formula, "Term : meaning", a heading, "X is defined
+  as ..." or "Long Form (LF)". Clauses, section names such as "Overview" and `relate.ignore` are left out. Names in
+  `relate.aliases` need no definition, and phrases found by the [term model](#terms-that-are-never-defined) at least three
+  mentions.
+- `depends_on` lists the terms on the right side of its formula: after `CPR = 1-(1-SMM)^12` it names SMM, if SMM is a term too.
+- `start` and `end` are bytes of the field `part` of the [block](#sources-and-citations), and `surface` is exactly what is there.
+  `definition` covers all of the definition, not only the part the map shows.
+- `role`: a `heading` tells what a section is about, which is less than a `definition`.
+- The longest name counts: "modified duration" isn't also "duration". Capitals and spacing don't matter, except in short forms.
+- If a short form has two meanings, the one from the same section counts. Where both fit, `alternatives` lists the other, and
+  the map doesn't use this place.
+- `kind: symbol` is a letter on the left side of a formula. It means that only in its section (`scope`), so symbols aren't on
+  the map.
+- Descriptions of pictures are a model's words, so terms are never taken from them.
+- The rules are strict. On the labelled excerpts of `benchmarks/concepts.py` they find 4 of 10 terms and half of the definitions,
+  so a term that isn't listed may still be explained somewhere.
+
+```python
+from doc2topics.publish import resolve_export
+
+concepts = resolve_export("out/book").concepts()
+places = [o for o in concepts["conditional-prepayment-rate"]["occurrences"] if o["role"] == "definition"]
+```
 
 ### Terms that are never defined
 
@@ -498,6 +566,8 @@ a model that runs on this computer. It is off by default.
 .venv/bin/pip install -e ".[gliner2]"
 ```
 
+On an Intel Mac add `-c constraints-macos-intel.txt`; without it, one of the packages is compiled for half an hour. Then:
+
 ```bash
 .venv/bin/doc2topics -v relate out/book -c config.yaml --term-model gliner2
 ```
@@ -505,8 +575,12 @@ a model that runs on this computer. It is off by default.
 - The model only marks phrases. A phrase of two or more words becomes a concept when it was marked at least three
   times and one topic clearly deals with it: its heading names the term, or it holds at least half of the mentions.
 - Such links have `"method": "term_model"` and the confidence `confidence.mention`; the concept's `defined_in` says
-  `mention`. They are a hint where a term is treated, not a definition, and never push out links that rest on one.
-- It helps with prose. Notes and summary sheets that define their terms ("Term : meaning") gain little.
+  `mention`, and `concepts.jsonl` has the passage as `proposed_home`. They are a hint where a term is treated, not a definition,
+  and never push out links that rest on one. The web app calls them "Related mention".
+- It helps with prose: a 22-topic chapter that defines little got 30 more links, all plausible, next to 10 by the rules. Notes
+  and summary sheets that define their terms ("Term : meaning") gain little. On the labelled excerpts in `benchmarks/` 17
+  instead of 15 of 26 links are found, with as many wrong ones as before. That small gain is why it is off by default.
+- It takes time: about a minute and a half for that chapter (11,000 tokens) on a 2-core laptop.
 - The first run downloads 1.5 GB. Results are kept in `.cache/terms-gliner2.json`, so only new text is read again.
 
 ### Settings
@@ -515,11 +589,11 @@ All under `relate:` in `config.yaml`. A setting left out or empty keeps its defa
 
 | Setting | Default | Effect |
 |---|---|---|
-| `enabled` | `true` | write `graph.json` during `convert` |
+| `enabled` | `true` | write `graph.json` and `concepts.jsonl` during `convert` |
 | `references` | `true` | `references` links |
-| `concepts` | `true` | `prerequisite`, `defined_later` and `also_defines` links |
+| `concepts` | `true` | `concepts.jsonl`, and `prerequisite`, `defined_later` and `also_defines` links |
 | `max_concept_edges` | `6` | concept links kept per topic, strongest first |
-| `max_concept_share` | `0.5` | ignore terms found in more than this share of topics (terms in up to 4 topics always count) |
+| `max_concept_share` | `0.5` | the map leaves out terms named in more than this share of topics (terms in up to 4 topics always count) |
 | `aliases` | `{}` | other names for a concept: `{Loan-to-value ratio: [LTV]}` |
 | `ignore` | `[]` | terms that should never be concepts: `[secondary market]` |
 | `term_model` | `none` | `gliner2`: also link terms that are never defined ([details](#terms-that-are-never-defined)) |
@@ -529,8 +603,8 @@ All under `relate:` in `config.yaml`. A setting left out or empty keeps its defa
 | `similar_min_score` | `0` | also drop `similar` links scoring below this |
 | `similar_min_topics` | `6` | no `similar` links in documents with fewer topics (at least 3) |
 | `similar_piece_tokens` | `300` | longest text the embedding model gets at once when topics are compared; changing it embeds the document again |
-| `confidence.formula`, `.heading`, `.label`, `.prose`, `.abbreviation` | `0.95`, `0.85`, `0.8`, `0.75`, `0.6` | trust in each way of defining a term; the highest wins, `0` rejects it |
-| `confidence.mention` | `0.4` | trust in a term found by `term_model`; `0` rejects it |
+| `confidence.formula`, `.heading`, `.label`, `.prose`, `.abbreviation` | `0.95`, `0.85`, `0.8`, `0.75`, `0.6` | weight of each way of defining a term; the highest wins, `0` rejects it |
+| `confidence.mention` | `0.4` | weight of a term found by `term_model`; `0` rejects it |
 | `confidence.reference`, `.embedding` | `0.95`, `0.5` | value written on `references` and `similar` links |
 
 For example, to drop a misleading term and weak similarity links:
@@ -551,14 +625,28 @@ relate:
 .venv/bin/pytest -m slow
 ```
 
-The slow test runs docling's models on `tests/fixtures/sample.pdf` (downloads weights on first run).
+The slow tests run docling's models on `tests/fixtures/sample.pdf` (downloads weights on first run).
+`tests/test_acceptance.py` takes a small book with everything that is easily lost or mixed up through the whole program, and
+compares the result with an answer sheet that was written by hand.
+
+Measurements are kept apart in `benchmarks/`. Each file says how to run it and what came of it:
+
+| File | Question | Result |
+|---|---|---|
+| `segmentation.py` | does the way of splitting in `optimal.py` find changes of subject better? | 3 points of F1 on held-out chapters, half of them by cutting more often, and it cut a table off its explanation: not used |
+| `concepts.py` | how many terms, definitions and links are right, without and with the term model? | see [there](#terms-that-are-never-defined) |
+| `similarity.py` | how long do `similar` links take, and how much memory? | 10,000 topics: 5–9 seconds, about 60 MB |
+| `acceptance.py` | what do embeddings add to a short text, and what do they cost? | a sentence at the end of a long paragraph is found first; loading the local model takes 11 seconds and 500 MB, and only the first time |
+
+[RELEASING.md](RELEASING.md) lists what is checked before a release, on which systems it was, and what to do if one turns
+out bad.
 
 ## Notes
 
 - **Speed**: on CPU, docling's formula model is the slowest stage. Use `--pages 1-12` to try a
   slice first, and `pdf.formula_enrichment: false` for books without maths.
-- **Picture descriptions** are off by default. `--vlm local` (SmolVLM-256M) runs offline but only gives one-line
-  generic captions ("a graph"). For charts/diagrams worth reading, use `--vlm anthropic`, `openai` or `openrouter`.
+- **Picture descriptions** are off by default. `--vlm local` (SmolVLM-256M) runs offline, but needs about 3.5 GB of memory
+  and only gives one-line generic captions ("a graph"). For charts/diagrams worth reading, use `--vlm anthropic`, `openai` or `openrouter`.
   Logos, icons, signatures and stamps are dropped via docling's figure classifier.
 - **Formulas**: formulas typeset as real math convert to clean LaTeX; formulas built from stacked
   text boxes (common in slide-style summary sheets) can come out as plain text or garbled LaTeX. Those are marked
@@ -572,5 +660,5 @@ The slow test runs docling's models on `tests/fixtures/sample.pdf` (downloads we
   box, so an odd heading can land one level off). Run-in labels ending in ":" become bold text, and
   running heads are dropped. A fixed `split_level` counts from the outermost bookmark: in a book with
   parts, 1 = parts and 2 = chapters.
-- **Intel Macs**: torch 2.2.2 can't `torch.compile` on Python 3.12, so `ingest/docling_io.py`
-  turns it into a no-op for that combination only.
+- **Intel Macs**: the last torch built for them (2.2.2) can't `torch.compile` on Python 3.12, and on 3.10 the compiled
+  formula model hangs. So `ingest/docling_io.py` turns it into a no-op for torch before 2.4.

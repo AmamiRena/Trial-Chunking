@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import zipfile
+from datetime import datetime
 from itertools import count
 from pathlib import Path
 
@@ -309,13 +310,12 @@ def test_an_interrupted_first_conversion_keeps_its_log_and_shows_nothing(book, m
     assert_tidy(book.out, NOTES)
 
 
-def test_files_changed_after_a_crash_are_not_touched_by_the_recovery(book, tmp_path, monkeypatch):
-    old, new = versions(tmp_path / "book")
-    put(book.out, old)
+def kill_before_the_manifest(out: Path, new: Path, monkeypatch) -> None:
+    """Most plain files are those of the new version already, but it isn't published."""
     replace = os.replace
 
     def killed(a, b):
-        if Path(b) == book.out / MANIFEST:
+        if Path(b) == out / MANIFEST:
             raise Killed
         replace(a, b)
 
@@ -323,9 +323,15 @@ def test_files_changed_after_a_crash_are_not_touched_by_the_recovery(book, tmp_p
         m.setattr(publish.os, "replace", killed)
         m.setattr(publish, "recover_export", lambda out: None)
         with pytest.raises(Killed):
-            with publish.begin_export(book.out) as draft:
+            with publish.begin_export(out) as draft:
                 shutil.copytree(new, draft, dirs_exist_ok=True)
-                publish.commit_export(book.out, draft)
+                publish.commit_export(out, draft)
+
+
+def test_files_changed_after_a_crash_are_not_touched_by_the_recovery(book, tmp_path, monkeypatch):
+    old, new = versions(tmp_path / "book")
+    put(book.out, old)
+    kill_before_the_manifest(book.out, new, monkeypatch)
     (book.out / INDEX).write_text("my changes")
     state = book.plain()
     for _ in range(2):
@@ -333,6 +339,28 @@ def test_files_changed_after_a_crash_are_not_touched_by_the_recovery(book, tmp_p
             publish.recover_export(book.out)
         assert book.plain() == state
     (book.out / INDEX).unlink()
+    publish.recover_export(book.out)
+    assert assert_tidy(book.out) == old.name
+
+
+@pytest.mark.parametrize("what", ["missing", "damaged"])
+def test_without_the_version_before_the_recovery_stops_and_keeps_what_is_there(book, tmp_path, monkeypatch, what):
+    old, new = versions(tmp_path / "book")
+    put(book.out, old)
+    kill_before_the_manifest(book.out, new, monkeypatch)
+    stored = book.out / ".revisions" / old.name
+    if what == "missing":
+        shutil.rmtree(stored)
+    else:
+        for topic in stored.glob("0*-*.md"):
+            topic.write_text("somebody was here")
+    everything = {p: p.read_bytes() for p in book.out.rglob("*") if p.is_file() and p.name != "lock"}
+    for attempt in (lambda: publish.recover_export(book.out), book.convert, lambda: relate_again(book.out), lambda: publish.restore_export(book.out, new.name)):
+        with pytest.raises(PublishError, match=f"{old.name}.* is missing or damaged.*Nothing was changed"):
+            attempt()
+        assert {p: p.read_bytes() for p in book.out.rglob("*") if p.is_file() and p.name != "lock"} == everything
+    shutil.rmtree(stored, ignore_errors=True)
+    shutil.copytree(old, stored)  # from a backup
     publish.recover_export(book.out)
     assert assert_tidy(book.out) == old.name
 
@@ -443,6 +471,79 @@ def test_a_damaged_version_is_put_aside_not_used(book):
     assert_tidy(book.out)
     (aside,) = (book.out / ".revisions").glob("damaged-*")
     assert (aside / "02-lesson-2.md").read_text() == "somebody was here"
+
+
+# -- going back
+
+
+def restore(out: Path, *version: str) -> tuple[int, str]:
+    result = CliRunner().invoke(app, ["restore", str(out), *version])
+    return result.exit_code, result.output
+
+
+def test_going_back_to_an_earlier_version_and_forward_again(book):
+    first = book.convert()["export_id"]
+    add_notes(book.out)
+    small = book.plain()
+    second = book.convert(BIG)["export_id"]
+    big = book.plain()
+    for version, files, topics in ((first, small, 4), (second, big, 1), (first, small, 4)):
+        assert restore(book.out, version) == (0, f"{version} is the current version again: {topics} topics\n")
+        assert assert_tidy(book.out, NOTES) == version and book.plain() == files
+    assert relate_again(book.out) and assert_tidy(book.out, NOTES) == first  # it is as good as a new one
+
+
+def test_stored_versions_are_listed_with_the_latest_first(book):
+    ids = [book.convert(sizes)["export_id"] for sizes in (SMALL, BIG)]
+    for export_id, year in zip(ids, (2026, 2025)):
+        at = datetime(year, 1, 2, 3, 4).timestamp()
+        os.utime(book.out / ".revisions" / export_id / MANIFEST, (at, at))
+    (book.out / ".revisions/tmp-0123456789ab").mkdir()
+    code, listed = restore(book.out)
+    assert code == 0 and [line.split() for line in listed.splitlines()] == [
+        [ids[0], "2026-01-02", "03:04", "4", "topics"], ["*", ids[1], "2025-01-02", "03:04", "1", "topics"], ["*", "=", "the", "current", "version"],
+    ]  # fmt: skip
+
+
+def test_going_back_does_not_cost_edits(book):
+    first = book.convert()["export_id"]
+    second = book.convert(BIG)["export_id"]
+    (topic,) = book.out.glob("01-*.md")
+    topic.write_text(topic.read_text() + "\nMy remark.\n")
+    before = book.plain()
+    code, said = restore(book.out, first)
+    assert code == 1 and f"{topic.name} (changed since it was written)" in said and book.plain() == before
+    relate_again(book.out)  # keeps the edit as a version
+    kept = book.plain()
+    assert restore(book.out, first)[0] == 0 and restore(book.out, assert_tidy(book.out))[0] == 0
+    mine = next(e.root.name for e in publish.stored_versions(book.out) if e.root.name not in (first, second))
+    assert restore(book.out, mine)[0] == 0 and book.plain() == kept
+
+
+def test_only_an_intact_version_can_be_restored(book):
+    first = book.convert()["export_id"]
+    book.convert(BIG)
+    before = book.plain()
+    (book.out / ".revisions/tmp-0123456789ab").mkdir()
+    for name in ("0123456789abcdef0123", "../out", "tmp-0123456789ab", ""):
+        with pytest.raises(PublishError, match="has no version"):
+            publish.restore_export(book.out, name)
+    (book.out / ".revisions" / first / "02-lesson-2.md").write_text("somebody was here")
+    code, said = restore(book.out, first)
+    assert code == 1 and "are not those it was stored with" in said and book.plain() == before
+    with publish.output_lock(book.out), pytest.raises(OutputBusy):
+        publish.restore_export(book.out, first)
+
+
+def test_a_failure_while_going_back_changes_nothing(book, monkeypatch):
+    first = book.convert()["export_id"]
+    second = book.convert(BIG)["export_id"]
+    before = book.plain()
+    monkeypatch.setattr(publish, "_set_current", lambda *_: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        publish.restore_export(book.out, first)
+    monkeypatch.undo()
+    assert assert_tidy(book.out) == second and book.plain() == before
 
 
 # -- checks before anything is replaced
@@ -620,6 +721,18 @@ def test_an_old_folder_is_kept_as_a_version_before_it_is_replaced(legacy):
     assert_tidy(legacy.out, NOTES)
     (kept,) = (legacy.out / ".revisions").glob("adopted-*")
     assert {p.relative_to(kept).as_posix(): p.read_bytes() for p in kept.rglob("*") if p.is_file()} == {n: d for n, d in before.items() if n not in NOTES}
+
+
+def test_an_old_folder_can_be_restored(legacy):
+    before = legacy.plain()
+    new = legacy.convert(BIG)["export_id"]
+    after = legacy.plain()
+    (old,) = (legacy.out / ".revisions").glob("adopted-*")
+    publish.restore_export(legacy.out, old.name)
+    assert legacy.plain() == before | {CURRENT: (legacy.out / CURRENT).read_bytes()}
+    assert publish.resolve_export(legacy.out).root == old and not publish.changed_files(legacy.out)
+    publish.restore_export(legacy.out, new)
+    assert legacy.plain() == after and assert_tidy(legacy.out, NOTES) == new
 
 
 def test_an_old_folder_with_edits_is_not_replaced(legacy):

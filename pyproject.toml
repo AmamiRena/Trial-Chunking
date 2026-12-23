@@ -33,7 +33,7 @@ api = [
     "latex2mathml>=3.77",     # web app: formulas
     "python-dotenv>=1",       # web app: API keys in .env
 ]
-dev = ["pytest>=8", "httpx>=0.27"]
+dev = ["pytest>=8", "httpx>=0.27", "hatchling>=1.21"]  # hatchling: tests/test_distribution.py builds the package
 
 [project.scripts]
 doc2topics = "doc2topics.cli:app"

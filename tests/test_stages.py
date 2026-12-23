@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sys
 import threading
 import time
 import zipfile
@@ -468,7 +469,7 @@ class FakeDocling:
 
     def __init__(self):
         self.ranges, self.fail_at, self.unreadable = [], None, set()
-        self.empty, self.messages = set(), ["bad page"]
+        self.empty, self.blank, self.messages = set(), set(), ["bad page"]
 
     def convert(self, src, page_range, raises_on_error):
         first, last = page_range
@@ -480,6 +481,8 @@ class FakeDocling:
             if n in self.empty:
                 continue
             doc.add_page(page_no=n, size=Size(width=200, height=300))
+            if n in self.blank:
+                continue
             text = {4: "The price of the", 5: "bond falls."}.get(n, f"Page {n}.")
             doc.add_text(DocItemLabel.TEXT, text, prov=ProvenanceItem(page_no=n, bbox=BoundingBox(l=0, t=9, r=9, b=0), charspan=(0, len(text))))
         bad = self.unreadable & set(range(first, last + 1))
@@ -610,6 +613,29 @@ def test_pages_docling_could_not_read_are_tried_again(docling, tmp_path):
     docling.unreadable, docling.ranges = set(), []
     docling_io.convert_cached(src, pdf, cache, 2)
     assert docling.ranges == [(3, 4)] and cache.exists()
+
+
+def test_pages_of_which_nothing_was_read_are_no_result(docling, tmp_path):
+    """As with a torch and a numpy that don't fit: docling lists the pages, but its models fail on every one."""
+    src, cache, pdf = make_pdf(tmp_path / "a.pdf", 4), tmp_path / "docling-x.json", Config().pdf
+    docling.blank = docling.unreadable = {1, 2, 3, 4}
+    with pytest.raises(ReadingError, match="could not read any page of a.pdf: bad page"):
+        docling_io.convert_cached(src, pdf, cache, 2)
+    docling.blank = docling.unreadable = {1, 2}
+    assert texts(docling_io.convert_cached(src, pdf, cache, 2), tmp_path) == [(3, "Page 3."), (4, "The price of the")]
+    assert docling_io.unread_pages(cache) == [[1, 2]] and not cache.exists()
+    docling.blank, docling.unreadable = {1, 2, 3, 4}, set()  # empty pages that were read are fine
+    assert texts(docling_io.convert_cached(src, pdf, tmp_path / "docling-y.json", 2), tmp_path) == []
+
+
+@pytest.mark.parametrize("version, compiles", [("2.2.2", False), ("2.3.1+cpu", False), ("2.4.0", True), ("2.10.1", True)])
+def test_models_are_not_compiled_with_an_old_torch(monkeypatch, version, compiles):
+    """On an Intel Mac that fails on Python 3.12, and on 3.10 reading a formula never ends."""
+    torch = SimpleNamespace(__version__=version, compile=lambda model: f"compiled {model}", compiler=SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    docling_io._skip_torch_compile_if_unsupported()
+    assert torch.compile("model") == ("compiled model" if compiles else "model")
+    assert torch.compiler.is_compiling() is False
 
 
 # -- a conversion where something is missing

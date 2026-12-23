@@ -25,6 +25,7 @@ import zipfile
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from .quality import page_list
@@ -39,6 +40,7 @@ CURRENT, MANIFEST, INDEX, GRAPH = "current.json", "manifest.json", "00_index.md"
 _REVISIONS, _JOURNAL = ".revisions", "journal.json"
 _TEMPORARY = "tmp-"  # folders still being written
 _ADOPTED = "adopted-"  # plain files that had no revision yet, stored as they were found
+_DAMAGED = "damaged-"  # stored versions that somebody changed
 _ID = re.compile(r"[0-9a-z-]{8,80}")
 
 # why a file is not ours to replace
@@ -92,6 +94,12 @@ class Export:
         return self.root / name if name == MANIFEST or name in self.files else None
 
     @property
+    def written(self) -> datetime:
+        """When this version was made, in local time. ``created`` in the manifest is when the document was converted, which stays
+        the same when only the map is rebuilt."""
+        return datetime.fromtimestamp((self.root / MANIFEST).stat().st_mtime)
+
+    @property
     def graph(self) -> dict | None:
         path = self.path(GRAPH)
         return read_json(path) or None if path else None
@@ -134,6 +142,12 @@ def resolve_export(out_dir: str | Path, export_id: str | None = None) -> Export 
     current = _current_id(out_dir)
     # without a revision: written before there were any, or somebody deleted them to save space
     return (_open(_revision(out_dir, current)) if current else None) or _open(out_dir)
+
+
+def stored_versions(out_dir: Path) -> list[Export]:
+    """What restore_export can go back to, the latest first. Whether they are still intact is only checked there."""
+    folders = (f for f in _revision(out_dir, "").glob("*") if not f.name.startswith((_TEMPORARY, _DAMAGED)))
+    return sorted(filter(None, map(_open, folders)), key=lambda e: e.written, reverse=True)
 
 
 def _open(root: Path) -> Export | None:
@@ -243,6 +257,20 @@ def commit_export(out_dir: Path, draft: Path) -> dict:
     return read_json(new / MANIFEST)
 
 
+def restore_export(out_dir: Path, export_id: str) -> dict:
+    """Make a stored version the current one again, in the same steps as a new one; returns its manifest."""
+    if resolve_export(out_dir, export_id) is None:
+        raise PublishError(f"{out_dir} has no version {export_id}. Nothing was changed.")
+    with output_lock(out_dir):
+        recover_export(out_dir)
+        version = _revision(out_dir, export_id)
+        if _name_for(version) != export_id:
+            raise PublishError(f"The files in {version} are not those it was stored with, so it can't become the current version. Nothing was changed.")
+        _refuse_conflicts(out_dir, _contents(_open(version)))
+        _switch(out_dir, _stored_current(out_dir), version)
+        return read_json(version / MANIFEST)
+
+
 def refuse_changed(out_dir: Path) -> None:
     """Stop before a conversion that couldn't be published, because files were edited."""
     if edited := changed_files(out_dir):
@@ -300,7 +328,11 @@ def _digests(folder: Path) -> dict[str, str]:
 
 def _contents(export: Export) -> dict[str, str]:
     """File -> digest, as the manifest lists them, and the manifest's own."""
-    return {f["path"]: f["sha256"] for f in export.manifest["files"]} | {MANIFEST: sha256_of(export.root / MANIFEST)}
+    if "files" in export.manifest:
+        found = {f["path"]: f["sha256"] for f in export.manifest["files"]}
+    else:  # before schema 1
+        found = {name: digest for name in export.files if (digest := _digest(export.root / name))}
+    return found | {MANIFEST: sha256_of(export.root / MANIFEST)}
 
 
 def _export_id(manifest: dict) -> str:
@@ -388,7 +420,7 @@ def _name_for(folder: Path) -> str | None:
 def _store(out_dir: Path, folder: Path, name: str) -> Path:
     target = _revision(out_dir, name)
     if target.exists() and _name_for(target) != name:
-        target.replace(target.with_name(f"damaged-{name}-{uuid.uuid4().hex[:6]}"))  # not ours to throw away
+        target.replace(target.with_name(f"{_DAMAGED}{name}-{uuid.uuid4().hex[:6]}"))  # not ours to throw away
     if not target.exists():
         folder.replace(target)
     return target

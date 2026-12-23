@@ -92,7 +92,7 @@ function keysSection(data) {
           change(`/keys/${key.name}`, { method: "DELETE" }, `${key.name} removed`) }, "Remove")),
       h("p", { class: "help" },
         key.source === "terminal" ? "Change it in the terminal that starts the app." :
-        !key.installed ? `Needs an extra package: pip install -e '.[${key.provider}]'` : ""));
+        !key.installed ? `Needs an extra package: pip install 'doc2topics[${key.provider}]'` : ""));
   }
 
   show(data.keys);

@@ -1,9 +1,9 @@
 # Intel Macs on macOS 13: PyTorch stopped shipping x86_64 macOS wheels after 2.2.2 (built for Python up to 3.12), and
 # docling-parse >= 5 has no x86_64 wheel (its source build needs a newer libc++ than macOS 13 has).
-# Use Python 3.12 (3.13 has no torch wheel here):
+# Use Python 3.10 to 3.12 (3.13 has no torch wheel here):
 # pip install -e ".[local,api,dev]" -c constraints-macos-intel.txt --only-binary=docling-parse,torch,torchvision,opencv-python-headless
 #
-# Versions tested together on macOS 13.7 with CPython 3.12.3. They are pinned because newer ones resolve but don't
+# Versions tested together on macOS 13.7 with CPython 3.12.3 and 3.10.22. They are pinned because newer ones resolve but don't
 # run with this torch (transformers 5 switches off torch below 2.4). Everything else is left open: no complete lock file.
 docling==2.73.1
 docling-core==2.101.1
@@ -13,8 +13,9 @@ huggingface-hub==0.36.2
 langchain-huggingface==1.2.3
 numpy==1.26.4
 opencv-python-headless==4.11.0.86
-scipy==1.17.1
+scipy==1.17.1; python_version >= "3.11"  # for Python 3.10 pip finds an older one
 sentence-transformers==5.7.0
+sentencepiece==0.2.2  # only for the extra gliner2. 0.2.3 has no x86_64 wheel and compiles for half an hour
 tokenizers==0.22.2
 torch==2.2.2
 torchvision==0.17.2
