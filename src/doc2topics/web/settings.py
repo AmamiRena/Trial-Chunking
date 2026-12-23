@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import shutil
 import tempfile
@@ -14,8 +13,7 @@ from dotenv import dotenv_values, set_key, unset_key
 from pydantic import ValidationError
 
 from ..config import EMBEDDING_DEFAULTS, OCR_DEFAULTS, VLM_DEFAULTS, Config
-from ..ingest.paddle_ocr import INSTALL_HINT, paddle_python
-from ..relate.terms import missing_package, uses_term_model
+from ..requirements_check import API_KEYS, MODULES, installed
 from .yaml_edit import set_values
 
 EMBEDDING_PROVIDERS = ["local", "openai", "voyage", "openrouter", "none"]
@@ -24,20 +22,6 @@ OCR_ENGINES = ["docling", "paddleocr", "mistral"]
 TERM_MODELS = ["none", "gliner2"]
 REPAIR_PROVIDERS = ["none", "anthropic", "openai", "openrouter"]
 
-API_KEYS = {
-    "openrouter": "OPENROUTER_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-    "voyage": "VOYAGE_API_KEY",
-    "mistral": "MISTRAL_API_KEY",
-}
-PACKAGES = {  # optional extra -> module it installs
-    "openrouter": "langchain_openai",
-    "openai": "langchain_openai",
-    "anthropic": "langchain_anthropic",
-    "voyage": "langchain_voyageai",
-    "mistral": "requests",
-}
 MODEL_OF = {  # provider setting -> the model setting that only makes sense with it
     "embeddings.provider": "embeddings.model",
     "vlm.provider": "vlm.model",
@@ -198,25 +182,13 @@ def _complete(changes: dict[str, Any], current: dict[str, Any], allowed) -> dict
 
 def _validate(data: dict) -> Config:
     try:
-        cfg = Config.model_validate(data)
+        return Config.model_validate(data)
     except ValidationError as e:
         first = e.errors()[0]
         loc = [str(p) for p in first["loc"]]
         field = next((FIELDS[".".join(loc[:n])] for n in range(len(loc), 0, -1) if ".".join(loc[:n]) in FIELDS), None)
-        raise SettingsError(f"{field['label'] if field else '.'.join(loc)}: {first['msg']}") from e
-    values = flatten(cfg)
-    for path, field in FIELDS.items():  # limits the pipeline relies on but Config doesn't state
-        value = values[path]
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            if value < field.get("min", value) or value > field.get("max", value):
-                raise SettingsError(f"{field['label']}: must be between {field.get('min', '…')} and {field.get('max', '…')}")
-    if isinstance(cfg.chunking.split_level, int) and cfg.chunking.split_level < 1:
-        raise SettingsError("Split at heading level: must be automatic or at least 1")
-    if cfg.chunking.min_tokens >= cfg.chunking.max_tokens:
-        raise SettingsError("Smallest topic must be below largest topic")
-    if cfg.pdf.page_range and not 1 <= cfg.pdf.page_range[0] <= cfg.pdf.page_range[1]:
-        raise SettingsError("Pages: the first page must be at least 1 and not after the last page")
-    return cfg
+        problem = first["msg"].removeprefix("Value error, ")
+        raise SettingsError(f"{field['label'] if field else '.'.join(loc)}: {problem}") from e
 
 
 class Settings:
@@ -318,7 +290,7 @@ class Settings:
                     "provider": provider,
                     "source": None if not value else ("file" if name in self._from_file else "terminal"),
                     "ending": value[-4:] if len(value) >= 16 else "",
-                    "installed": importlib.util.find_spec(PACKAGES[provider]) is not None,
+                    "installed": installed(MODULES[provider]),
                 }
             )
         return out
@@ -347,23 +319,3 @@ class Settings:
             raise SettingsError(f"Unknown key: {name}")
         if os.environ.get(name) and name not in self._from_file:
             raise SettingsError(f"{name} was set in the terminal that started this app; change it there")
-
-
-def missing_requirements(cfg: Config, suffix: str) -> list[str]:
-    """What a conversion would fail on, known before spending minutes on reading the document."""
-    used = {cfg.embeddings.provider, cfg.vlm.provider}
-    if suffix == ".pdf":
-        used.add(cfg.pdf.formula_repair if cfg.pdf.reader == "docling" else cfg.pdf.reader)
-    problems = []
-    if "paddleocr" in used and paddle_python() is None:
-        problems.append(INSTALL_HINT)
-    if uses_term_model(cfg.relate) and (problem := missing_package(cfg.relate)):
-        problems.append(problem)
-    for provider in API_KEYS:
-        if provider not in used:
-            continue
-        if importlib.util.find_spec(PACKAGES[provider]) is None:
-            problems.append(f"provider “{provider}” isn't installed (pip install -e '.[{provider}]')")
-        elif not os.environ.get(API_KEYS[provider]):
-            problems.append(f"{API_KEYS[provider]} is not set")
-    return problems

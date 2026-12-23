@@ -39,7 +39,7 @@ def png(color) -> bytes:
 
 
 @pytest.fixture
-def book(tmp_path, monkeypatch):
+def book(tmp_path, monkeypatch, available):
     """A 4-page scan; `read` lists the pages the OCR engine was asked for, `asked` the pictures described."""
 
     class Book:
@@ -174,23 +174,99 @@ def test_stopping_after_a_stage_and_going_on(book):
     assert book.convert()["topics"] and book.status()["read"] == "reused"
 
 
-def test_each_conversion_logs_to_its_own_file(tmp_path):
-    def work(name):
-        def inner(folder):
-            for _ in range(20):
-                logging.getLogger("doc2topics.x").info("from %s", name)
-                time.sleep(0.001)
-            return Outcome()
+LOGGERS = [logging.getLogger(name) for name in ("doc2topics", "docling")]
 
-        return inner
 
-    stores = {n: StageStore(tmp_path / n) for n in ("a", "b")}
-    threads = [threading.Thread(target=s.run, args=("read", {}, "", work(n))) for n, s in stores.items()]
-    [t.start() for t in threads]
-    [t.join() for t in threads]
-    for n, s in stores.items():
-        text = s.log_text("read", s.records()[0]["key"])
-        assert text.count(f"from {n}") == 20 and text.count("from ") == 20
+@pytest.fixture
+def logger_state():
+    """The program's own log levels and handlers, which must be the same afterwards."""
+    levels = [lg.level for lg in LOGGERS]
+    LOGGERS[0].setLevel(logging.ERROR)
+    before = [(lg.level, list(lg.handlers)) for lg in LOGGERS]
+    yield
+    after = [(lg.level, list(lg.handlers)) for lg in LOGGERS]
+    for lg, level in zip(LOGGERS, levels):
+        lg.setLevel(level)
+    assert after == before
+
+
+def say(name, times=20):
+    for _ in range(times):
+        logging.getLogger("doc2topics.x").info("from %s", name)
+
+
+@pytest.mark.parametrize("a_fails", [False, True])
+def test_each_conversion_logs_to_its_own_file(tmp_path, logger_state, a_fails):
+    """A starts, B starts, A ends, and only then B reports: A must not take the log level away with it."""
+    a_started, b_started = threading.Event(), threading.Event()
+
+    def a(folder):
+        a_started.set()
+        assert b_started.wait(10)
+        say("a")
+        if a_fails:
+            raise ValueError("no")
+        return Outcome()
+
+    def nested(folder):
+        for _ in run_bounded(lambda _: say("b", 1), range(10), 3):  # worker threads belong to the run as well
+            pass
+        return Outcome()
+
+    def b(folder):
+        b_started.set()
+        threads["a"].join(10)
+        assert not threads["a"].is_alive()
+        say("b", 10)
+        StageStore(tmp_path / "nested").run("read", {}, "", nested)
+        return Outcome()
+
+    def run(name, work):
+        try:
+            StageStore(tmp_path / name).run("read", {}, "", work)
+        except ValueError:
+            pass
+
+    threads = {name: threading.Thread(target=run, args=(name, work)) for name, work in (("a", a), ("b", b))}
+    threads["a"].start()
+    assert a_started.wait(10)
+    threads["b"].start()
+    threads["b"].join(20)
+    assert not threads["b"].is_alive()
+
+    def logged(name):
+        store = StageStore(tmp_path / name)
+        return store.log_text("read", store.records()[0]["key"])
+
+    for name in "ab":
+        assert logged(name).count(f"from {name}") == 20 and logged(name).count("from ") == 20
+    assert logged("nested").count("from ") == 10
+    assert ("ValueError" in logged("a")) == a_fails
+
+
+def test_messages_without_a_run_are_never_put_in_the_wrong_log(tmp_path, logger_state, caplog):
+    """Docling's own threads don't say which conversion they work for."""
+
+    def from_a_foreign_thread(text):
+        thread = threading.Thread(target=logging.getLogger("docling.x").warning, args=(text,))
+        thread.start()
+        thread.join()
+
+    def outer(folder):
+        from_a_foreign_thread("only one is running")
+        inner = threading.Thread(target=StageStore(tmp_path / "b").run, args=("read", {}, "", second))
+        inner.start()
+        inner.join(10)
+        return Outcome()
+
+    def second(folder):
+        from_a_foreign_thread("could be either")
+        return Outcome()
+
+    StageStore(tmp_path / "a").run("read", {}, "", outer)
+    logs = "".join(p.read_text() for p in tmp_path.rglob("log.txt"))
+    assert "only one is running" in logs and "could be either" not in logs
+    assert "could be either" in caplog.text  # the log of the process still has it
 
 
 def test_command_line_lists_stages_and_logs(book):

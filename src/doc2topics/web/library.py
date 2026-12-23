@@ -17,6 +17,7 @@ from typing import Any, BinaryIO
 
 from ..pipeline import _sha256 as file_sha256
 from ..render.markdown import slugify
+from ..run_logging import log_scope
 from ..stages import StageStore
 from .stored import delete_cache, describe_caches, describe_stages
 
@@ -50,7 +51,7 @@ class Job:
 
 
 class _JobLog(logging.Handler):
-    """Keeps the pipeline's latest messages for the page. Jobs run one at a time, so they never mix."""
+    """Keeps the pipeline's latest messages for the page."""
 
     def __init__(self, job: Job):
         super().__init__(logging.INFO)
@@ -233,35 +234,27 @@ class Library:
         if job and job.active:
             raise LibraryError(409, "This document is still being processed")
 
-    def submit(self, doc: Document, kind: str, work: Callable[[Callable[[str], None]], None], explain: Callable[[Exception], str]) -> Job:
+    def submit(self, doc: Document, kind: str, work: Callable[[Callable[[str], None]], None]) -> Job:
         with self._lock:
             self._check_idle(doc)
             job = self.jobs[doc.name] = Job(kind)
-        self.executor.submit(self._run, doc, job, work, explain)
+        self.executor.submit(self._run, doc, job, work)
         return job
 
-    def _run(self, doc: Document, job: Job, work, explain) -> None:
+    def _run(self, doc: Document, job: Job, work) -> None:
         job.status, job.started = "running", time.time()
-        handler, loggers = _JobLog(job), [logging.getLogger(n) for n in ("doc2topics", "docling")]
-        levels = [lg.level for lg in loggers]
-        for lg in loggers:
-            lg.addHandler(handler)
-            lg.setLevel(logging.INFO)
 
         def on_stage(text: str) -> None:
             job.stage = text
 
-        try:
-            work(on_stage)
-            job.finished, job.status = time.time(), "done"
-        except Exception as e:
-            log.exception("%s of %s failed", job.kind, doc.name)
-            job.error = explain(e)
-            job.finished, job.status = time.time(), "failed"
-        finally:
-            for lg, level in zip(loggers, levels):
-                lg.removeHandler(handler)
-                lg.setLevel(level)
+        with log_scope(_JobLog(job)):
+            try:
+                work(on_stage)
+                job.finished, job.status = time.time(), "done"
+            except Exception as e:
+                log.exception("%s of %s failed", job.kind, doc.name)
+                job.error = str(e) or type(e).__name__
+                job.finished, job.status = time.time(), "failed"
 
     # -- stored results (the topics themselves are not touched by these)
 

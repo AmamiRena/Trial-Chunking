@@ -14,13 +14,14 @@ from PIL import Image
 from typer.testing import CliRunner
 
 from doc2topics.cli import app
-from doc2topics.config import Config, MissingKeyError
+from doc2topics.config import Config
 from doc2topics.ingest import mistral_ocr
 from doc2topics.ingest.assets import AssetWriter
 from doc2topics.ingest.markdown import blocks_from_markdown
 from doc2topics.ingest.ocr import OcrError, _append_page, html_table_to_pipe, tidy_markdown
 from doc2topics.ir import Block
 from doc2topics.pipeline import convert, load_blocks
+from doc2topics.requirements_check import RequirementError
 
 KEY = "test-key-not-real"
 
@@ -180,7 +181,7 @@ def test_pages_are_shared_with_another_copy_of_the_document(mistral, tmp_path):
 def test_large_batches_are_halved(mistral, tmp_path, monkeypatch):
     monkeypatch.setattr(mistral_ocr, "MAX_BATCH_BYTES", 10)
     load_blocks(make_pdf(tmp_path / "a.pdf", 3), config(), tmp_path / "out", "0" * 64)
-    assert [r["pages"] for r in mistral.requests] == [[1], [2], [3]]
+    assert sorted(r["pages"] for r in mistral.requests) == [[1], [2], [3]]  # sent side by side, so in any order
 
 
 def test_mistral_retries_then_explains(mistral, tmp_path):
@@ -196,7 +197,7 @@ def test_mistral_retries_then_explains(mistral, tmp_path):
 
 def test_mistral_without_a_key(tmp_path, monkeypatch):
     monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
-    with pytest.raises(MissingKeyError, match="MISTRAL_API_KEY"):
+    with pytest.raises(RequirementError, match="MISTRAL_API_KEY"):
         load_blocks(make_pdf(tmp_path / "a.pdf", 1), config(), tmp_path / "out", "0" * 64)
 
 
@@ -341,7 +342,7 @@ def test_paddle_crash_is_explained_and_finished_pages_are_kept(paddle, tmp_path)
 
 def test_paddle_not_installed(tmp_path, monkeypatch):
     monkeypatch.setenv("DOC2TOPICS_PADDLE_PYTHON", str(tmp_path / "missing"))
-    with pytest.raises(OcrError, match="pip install paddlepaddle"):
+    with pytest.raises(RequirementError, match="pip install paddlepaddle"):
         load_blocks(make_pdf(tmp_path / "a.pdf", 1), config("paddleocr"), tmp_path / "out", "0" * 64)
 
 

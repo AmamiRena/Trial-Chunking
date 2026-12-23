@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..bounded import run_bounded
-from ..config import MissingKeyError
+from ..requirements_check import ensure
 from .ocr import OcrError, OcrPage
 
 log = logging.getLogger(__name__)
@@ -28,9 +28,8 @@ _TRY_AGAIN = {429, 500, 502, 503, 504}
 
 
 def read_pages(src: Path, pages: list[int], model: str, max_requests: int = 1) -> Iterator[OcrPage]:
-    key = os.environ.get("MISTRAL_API_KEY")
-    if not key:
-        raise MissingKeyError("OCR engine 'mistral' needs the MISTRAL_API_KEY environment variable")
+    ensure("pdf.ocr_engine", "mistral")
+    key = os.environ["MISTRAL_API_KEY"]
     import pypdfium2 as pdfium  # ships with docling
 
     pdf = pdfium.PdfDocument(str(src))

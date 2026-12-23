@@ -22,12 +22,12 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from .ir import Block, Topic
+from .run_logging import log_scope
 
 log = logging.getLogger(__name__)
 
@@ -98,39 +98,13 @@ def peak_memory_mb() -> int | None:
 
 # -- logs
 
-_logging_to: ContextVar[Path | None] = ContextVar("stage_log", default=None)
-
-
-class _StageLog(logging.FileHandler):
-    def __init__(self, path: Path):
-        super().__init__(path, encoding="utf-8")
-        self.path = path
-        self.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%H:%M:%S"))
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        # another conversion in this process has its own log; docling's threads carry no context at all
-        return _logging_to.get() in (None, self.path) and super().filter(record)
-
-
 @contextmanager
 def _logged(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
-    handler = _StageLog(path)
-    loggers = [logging.getLogger(n) for n in ("doc2topics", "docling")]
-    levels = [lg.level for lg in loggers]
-    token = _logging_to.set(path)
-    for lg in loggers:
-        lg.addHandler(handler)
-        if lg.getEffectiveLevel() > logging.INFO:
-            lg.setLevel(logging.INFO)
-    try:
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%H:%M:%S"))
+    with log_scope(handler):
         yield
-    finally:
-        for lg, level in zip(loggers, levels):
-            lg.removeHandler(handler)
-            lg.setLevel(level)
-        _logging_to.reset(token)
-        handler.close()
 
 
 # -- the store
@@ -164,8 +138,7 @@ class StageStore:
         self, stage: str, settings: dict, given: str, work: Callable[[Path], Outcome], *, reuse: bool = True
     ) -> StageResult:
         """The stored result for these settings and this input, or else what ``work(folder)`` writes now."""
-        parts = [stage, VERSIONS[stage], settings, given]
-        key = hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
+        key = self._key(stage, settings, given)
         folder = self.dir / stage / key
         if reuse and (digest := self._stored(folder)):
             log.info("%s: nothing it depends on changed, using the stored result", STAGES[stage])
@@ -201,6 +174,15 @@ class StageStore:
                 log.info(outcome.summary)
             finish("done" if outcome.complete else "incomplete", digest=digest, summary=outcome.summary)
         return StageResult(folder, digest)
+
+    def _key(self, stage: str, settings: dict, given: str) -> str:
+        parts = [stage, VERSIONS[stage], settings, given]
+        return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
+
+    def has(self, stage: str, settings: dict, given: str) -> bool:
+        """Whether this was done before. ``run`` still looks at the files before it uses them."""
+        record = read_json(self.dir / stage / self._key(stage, settings, given) / "record.json")
+        return record.get("status") in ("done", "incomplete")
 
     def _stored(self, folder: Path) -> str | None:
         """The digest of a finished result whose files are all still there and unchanged."""

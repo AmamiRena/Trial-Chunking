@@ -1,16 +1,22 @@
 import json
+import logging
 import os
 import stat
+import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
+from doc2topics import requirements_check  # noqa: E402
 from doc2topics.config import Config  # noqa: E402
+from doc2topics.stages import Outcome, StageStore  # noqa: E402
 from doc2topics.web import library as library_module  # noqa: E402
 from doc2topics.web.render import topic_html  # noqa: E402
 from doc2topics.web.routes import Workspace, get_workspace  # noqa: E402
@@ -82,6 +88,18 @@ def leaves(model, prefix=""):
 def test_every_config_value_is_on_the_settings_page():
     assert set(FIELDS) == set(leaves(Config()))
     assert set(PER_RUN) <= set(FIELDS)
+
+
+def nested(path, value):
+    for key in reversed(path.split(".")):
+        value = {key: value}
+    return value
+
+
+@pytest.mark.parametrize("path, limit, step", [(p, k, s) for p, f in FIELDS.items() for k, s in (("min", -1), ("max", 1)) if k in f])
+def test_the_form_and_the_config_have_the_same_limits(path, limit, step):
+    with pytest.raises(ValidationError):
+        Config.model_validate(nested(path, FIELDS[path][limit] + step))
 
 
 def test_saving_changes_only_the_edited_values(client, ws):
@@ -189,7 +207,8 @@ def test_failed_run_keeps_the_previous_topics(client, ws, monkeypatch):
     assert client.get(f"/api/documents/my-book/topics/{before['topic_list'][0]['file']}").status_code == 200
 
 
-def test_missing_key_is_reported_before_anything_is_saved(client, ws):
+def test_missing_key_is_reported_before_anything_is_saved(client, ws, monkeypatch):
+    monkeypatch.setattr(requirements_check, "installed", lambda module: True)
     r = client.post("/api/documents", files={"file": ("a.md", b"# A")}, data={"options": '{"embeddings.provider": "openrouter"}'})
     assert r.status_code == 422 and "OPENROUTER_API_KEY" in r.json()["detail"]
     assert ws.library.documents() == []
@@ -222,6 +241,56 @@ def test_busy_document_cannot_be_deleted(client, ws):
     add(client)
     ws.library.jobs["my-book"] = library_module.Job("convert")
     assert client.delete("/api/documents/my-book").status_code == 409
+
+
+# -- jobs side by side (DOC2TOPICS_WORKERS)
+
+
+@pytest.mark.parametrize("first_fails", [False, True])
+def test_overlapping_jobs_keep_their_own_messages(tmp_path, monkeypatch, first_fails):
+    """A starts, B starts, A ends, and only then B reports."""
+
+    class Pool(ThreadPoolExecutor):
+        futures = {}
+
+        def submit(self, run, doc, *args):
+            self.futures[doc.name] = super().submit(run, doc, *args)
+            return self.futures[doc.name]
+
+    loggers = [logging.getLogger(name) for name in ("doc2topics", "docling")]
+    before = [(lg.level, list(lg.handlers)) for lg in loggers]
+    job_class = library_module.Job
+    monkeypatch.setattr(library_module, "Job", lambda kind: job_class(kind, lines=deque()))  # keeps every line
+    pool = Pool(2)
+    library = library_module.Library(tmp_path, pool)
+    a_started, b_started = threading.Event(), threading.Event()
+
+    def say(name, times):
+        for _ in range(times):
+            logging.getLogger("doc2topics.x").info("from %s", name)
+
+    def a(on_stage):
+        a_started.set()
+        assert b_started.wait(10)
+        say("a", 20)
+        if first_fails:
+            raise ValueError("no")
+
+    def b(on_stage):
+        b_started.set()
+        pool.futures["a"].result(10)
+        say("b", 10)
+        StageStore(tmp_path / "b" / ".cache").run("read", {}, "", lambda folder: say("b", 10) or Outcome())
+
+    jobs = {"a": library.submit(library_module.Document(tmp_path / "a"), "convert", a)}
+    assert a_started.wait(10)
+    jobs["b"] = library.submit(library_module.Document(tmp_path / "b"), "convert", b)
+    pool.futures["b"].result(10)
+    for name, job in jobs.items():
+        said = [line for line in job.lines if line.startswith("from ")]
+        assert said == [f"from {name}"] * 20
+    assert (jobs["a"].status, jobs["b"].status) == ("failed" if first_fails else "done", "done")
+    assert [(lg.level, list(lg.handlers)) for lg in loggers] == before
 
 
 # -- stored stages

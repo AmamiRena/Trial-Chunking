@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 EMBEDDING_DEFAULTS = {
     "local": "BAAI/bge-small-en-v1.5",
@@ -30,24 +30,38 @@ OCR_DEFAULTS = {
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
-class MissingKeyError(RuntimeError):
-    """An API provider is configured but its key isn't in the environment."""
-
-
 def openrouter_client_kwargs() -> dict:
     """Connection settings for LangChain's OpenAI classes pointed at OpenRouter's OpenAI-compatible API."""
-    key = os.environ.get("OPENROUTER_API_KEY")
-    if not key:
-        raise MissingKeyError("Provider 'openrouter' needs the OPENROUTER_API_KEY environment variable")
     return {
         "base_url": os.environ.get("OPENROUTER_BASE_URL", OPENROUTER_BASE_URL),
-        "api_key": key,
+        "api_key": os.environ["OPENROUTER_API_KEY"],  # requirements_check.ensure looked for it before
         "default_headers": {"X-Title": "doc2topics"},  # app name on OpenRouter's usage page
     }
 
 
-class EmbeddingsConfig(BaseModel):
-    provider: Literal["local", "openai", "voyage", "openrouter", "none"] = "local"
+def explain_errors(error: ValidationError) -> str:
+    """What is wrong with which setting, in one line: for the person who wrote it, not for a developer."""
+    problems: dict[str, str] = {}
+    for e in error.errors():
+        path, section = [], Config
+        for part in e["loc"]:  # goes on below the setting itself, into the types that were tried
+            path.append(str(part))
+            field = section.model_fields.get(part)
+            if field is None or not (isinstance(field.annotation, type) and issubclass(field.annotation, BaseModel)):
+                break
+            section = field.annotation
+        problems.setdefault(".".join(path), e["msg"].removeprefix("Value error, "))
+    return "; ".join(f"{path}: {problem}" for path, problem in problems.items())
+
+
+class _Section(BaseModel):
+    """Limits are stated here, so Python callers, the command line and the web form all get the same ones."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
+class EmbeddingsConfig(_Section):
+    provider: Literal["local", "openai", "voyage", "openrouter", "none"] = "none"  # none = headings and sizes only
     model: str | None = None  # None -> provider default
 
     @property
@@ -55,37 +69,50 @@ class EmbeddingsConfig(BaseModel):
         return self.model or EMBEDDING_DEFAULTS.get(self.provider, "")
 
 
-class VlmConfig(BaseModel):
-    provider: Literal["local", "anthropic", "openai", "openrouter", "none"] = "local"
+class VlmConfig(_Section):
+    provider: Literal["local", "anthropic", "openai", "openrouter", "none"] = "none"  # none = no descriptions
     model: str | None = None
-    max_words: int = 60
-    min_image_px: int = 48  # smaller images (icons, bullets) are dropped entirely
+    max_words: int = Field(60, ge=1)
+    min_image_px: int = Field(48, ge=0)  # smaller images (icons, bullets) are dropped entirely
 
     @property
     def model_name(self) -> str:
         return self.model or VLM_DEFAULTS.get(self.provider, "")
 
 
-class ChunkingConfig(BaseModel):
-    split_level: int | Literal["auto"] = "auto"
-    min_tokens: int = 200
-    max_tokens: int = 1500
+class ChunkingConfig(_Section):
+    split_level: Annotated[int, Field(ge=1)] | Literal["auto"] = "auto"
+    min_tokens: int = Field(200, ge=0)
+    max_tokens: int = Field(1500, ge=1)
     breakpoint_percentile: float = Field(90, ge=0, le=100)
-    merge_similarity: float = 0.5
+    merge_similarity: float = Field(0.5, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _sizes_in_order(self) -> ChunkingConfig:
+        if self.min_tokens >= self.max_tokens:
+            raise ValueError(f"the smallest topic (min_tokens {self.min_tokens}) must be below the largest (max_tokens {self.max_tokens})")
+        return self
 
 
-class PdfConfig(BaseModel):
+class PdfConfig(_Section):
     ocr: bool = False
     ocr_engine: Literal["docling", "paddleocr", "mistral"] = "docling"  # reads the pages when `ocr` is on
     ocr_model: str | None = None  # None -> OCR_DEFAULTS[ocr_engine]
     table_mode: Literal["accurate", "fast"] = "accurate"
     formula_enrichment: bool = True
-    images_scale: float = 2.0
+    images_scale: float = Field(2.0, ge=0.5, le=8)
     page_range: tuple[int, int] | None = None  # 1-based, inclusive; None = all pages
     classify_pictures: bool = True  # docling figure classifier, used to drop decorative images
     drop_picture_classes: list[str] = ["logo", "icon", "signature", "stamp", "bar_code", "qr_code"]
     formula_repair: Literal["none", "anthropic", "openai", "openrouter"] = "none"  # re-transcribe garbled formulas with a VLM
     formula_repair_model: str | None = None  # None -> VLM_DEFAULTS[formula_repair]
+
+    @field_validator("page_range")
+    @classmethod
+    def _pages_in_order(cls, pages: tuple[int, int] | None) -> tuple[int, int] | None:
+        if pages and not 1 <= pages[0] <= pages[1]:
+            raise ValueError("the first page must be at least 1 and not after the last page")
+        return pages
 
     @property
     def formula_repair_model_name(self) -> str:
@@ -101,7 +128,7 @@ class PdfConfig(BaseModel):
         return self.ocr_engine if self.ocr else "docling"
 
 
-class _StrictSection(BaseModel):
+class _StrictSection(_Section):
     """A misspelt setting is an error, and one left empty in the YAML keeps its default."""
 
     model_config = ConfigDict(extra="forbid")
@@ -151,6 +178,10 @@ class RelateConfig(_StrictSection):
 
     confidence: ConfidenceConfig = ConfidenceConfig()
 
+    @property
+    def uses_term_model(self) -> bool:
+        return self.enabled and self.concepts and self.term_model != "none"
+
 
 class ResourcesConfig(_StrictSection):
     """Ceilings on memory and on requests; they change how fast a document is done, not the result."""
@@ -176,7 +207,10 @@ class Config(BaseModel):
         path = path or os.environ.get("DOC2TOPICS_CONFIG")
         data: dict = {}
         if path:
-            data = yaml.safe_load(Path(path).read_text()) or {}
+            data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+            if not isinstance(data, dict):
+                raise ValueError("must contain settings sections, such as 'chunking:'")
+            data = {section: values for section, values in data.items() if values is not None}  # "relate:" and nothing below
         for section, values in overrides.items():
             values = {k: v for k, v in (values or {}).items() if v is not None}
             target = data.setdefault(section, {})

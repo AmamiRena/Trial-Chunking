@@ -37,6 +37,10 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
 
 ## What's new
 
+- **Runs on the base installation**: without settings, passages aren't embedded and pictures aren't described, so no
+  model is loaded and no key is needed. Turn on local or online models when you want them ([details](#models)).
+- **Checked first**: settings out of range, missing packages and missing keys are reported before anything is read or
+  uploaded, on the command line, in the web app and in the API.
 - **Independent stages**: every step stores its output and its log, and is only done again when its input or its
   settings changed ([details](#stages)).
 - **Bounded memory**: books are read a few pages at a time and pictures stay on disk
@@ -60,12 +64,12 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
    reader. The docling result is cached in `out/<doc>/.cache/`, so re-chunking is fast.
 2. **Flatten** to format-agnostic blocks (`ir.py`): heading, text, list, table, formula, picture,
    code. Page headers/footers are dropped.
-3. **Caption pictures** with a vision model (local SmolVLM, or Claude/OpenAI via LangChain).
+3. **Caption pictures** with a vision model, if one is chosen (local SmolVLM, or Claude/OpenAI via LangChain).
 4. **Segment**: split on the heading tree first (recovered from bookmarks, "3.2.1"-style numbering
    or font sizes when the PDF reports flat headings), then
    - sections over `max_tokens` are split at their own sub-headings (with `split_level: auto`), and
-     what is still too long at **embedding breakpoints** between paragraph units –
-     a table/formula/picture is glued to the paragraph that introduces it and never cut;
+     what is still too long at **embedding breakpoints** between paragraph units (at the most balanced
+     ones without embeddings) – a table/formula/picture is glued to the paragraph that introduces it and never cut;
    - sections under `min_tokens` merge into the most similar neighbour, but never into the next chapter.
 
    However deep the split, every topic keeps all the headings above it (part > chapter > section) in `path`.
@@ -73,7 +77,7 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
 6. **Relate**: link the topics to each other in `graph.json` (see below).
 
 Providers are pluggable through config (LangChain `Embeddings` / chat models): embeddings
-`local | openai | voyage | openrouter | none`, picture captions `local | anthropic | openai | openrouter | none`.
+`none | local | openai | voyage | openrouter`, picture captions `none | local | anthropic | openai | openrouter`.
 
 ### Stages
 
@@ -132,8 +136,10 @@ python3.12 -m venv .venv
 .venv/bin/pip install -e ".[local,api,dev]"
 ```
 
-Add `openai`, `anthropic`, `voyage` or `openrouter` to the extras for API providers. **Intel Macs (macOS 13)**
-have no recent torch/docling-parse wheels; install with the pinned constraints instead:
+`pip install -e .` alone is enough to convert with the default settings; reading PDFs still downloads docling's layout
+weights once. The extras add local models (`local`), the web app (`api`) and the tests (`dev`). Add `openai`, `anthropic`,
+`voyage` or `openrouter` for API providers. **Intel Macs (macOS 13)** need Python 3.12 or older and the pinned versions
+that still work with the last torch built for them:
 
 ```bash
 .venv/bin/pip install -e ".[local,api,dev]" -c constraints-macos-intel.txt --only-binary=docling-parse,torch,torchvision,opencv-python-headless
@@ -149,9 +155,24 @@ CLI:
 .venv/bin/doc2topics -v convert book.pdf -o out/book --pages 1-12
 ```
 
+### Models
+
+By default no model compares passages or describes pictures: topics follow headings and token limits, and the map has no
+`similar` links. To turn on models that run on this computer (needs the `local` extra):
+
+```bash
+.venv/bin/doc2topics convert book.epub --embeddings local --vlm local
+```
+
+`config.local.example.yaml` holds the same choice as a settings file. Online providers work the same way:
+
 ```bash
 .venv/bin/doc2topics convert book.epub --embeddings openai --vlm anthropic --max-tokens 1000
 ```
+
+**Upgrading:** both providers used to be `local` when a settings file didn't name one. Such a file now means `none`; add
+`provider: local` under `embeddings:` and `vlm:` to keep the old behaviour. Files that name a provider, a file chosen with
+`DOC2TOPICS_CONFIG` and command-line options work as before.
 
 Copy `config.example.yaml` to `config.yaml` for persistent settings (`-c config.yaml`).
 API keys are read from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, `OPENROUTER_API_KEY`, `MISTRAL_API_KEY`.
@@ -241,7 +262,7 @@ For other web apps; runs on the same server. These endpoints read `DOC2TOPICS_CO
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /convert` (multipart `file`, optional `config` JSON) | synchronous; returns manifest + each topic's Markdown |
+| `POST /convert` (multipart `file`, optional `config` JSON) | synchronous; returns manifest + each topic's Markdown. 422 if the settings can't work here |
 | `POST /jobs` → `GET /jobs/{id}` | background job for long books |
 | `GET /jobs/{id}/download` | zip of the topic folder |
 | `GET /jobs/{id}/topics/{file}`, `GET /jobs/{id}/assets/{name}` | single topic / image |
@@ -356,9 +377,8 @@ The slow test runs docling's models on `tests/fixtures/sample.pdf` (downloads we
 ## Notes
 
 - **Speed**: on CPU, docling's formula model is the slowest stage. Use `--pages 1-12` to try a
-  slice first, `pdf.formula_enrichment: false` for books without maths, `vlm.provider: none` to
-  skip picture descriptions.
-- **Picture descriptions**: the default local SmolVLM-256M runs offline but only gives one-line
+  slice first, and `pdf.formula_enrichment: false` for books without maths.
+- **Picture descriptions** are off by default. `--vlm local` (SmolVLM-256M) runs offline but only gives one-line
   generic captions ("a graph"). For charts/diagrams worth reading, use `--vlm anthropic`, `openai` or `openrouter`.
   Logos, icons, signatures and stamps are dropped via docling's figure classifier.
 - **Formulas**: formulas typeset as real math convert to clean LaTeX; formulas built from stacked

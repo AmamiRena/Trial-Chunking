@@ -8,6 +8,7 @@ import yaml
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
+from doc2topics import requirements_check
 from doc2topics.cli import app
 from doc2topics.config import ChunkingConfig, Config, RelateConfig
 from doc2topics.ir import Block, Topic
@@ -270,7 +271,12 @@ def test_vectors_are_cached(fake_embedder, tmp_path):
 
 def test_example_config_lists_every_setting_with_its_default():
     example = Path(__file__).parents[1] / "config.example.yaml"
-    assert yaml.safe_load(example.read_text())["relate"] == RelateConfig().model_dump()
+    assert yaml.safe_load(example.read_text()) == Config().model_dump()
+
+
+def test_local_example_config_selects_the_local_models():
+    cfg = Config.load(Path(__file__).parents[1] / "config.local.example.yaml")
+    assert cfg.embeddings.provider == cfg.vlm.provider == "local"
 
 
 def test_yaml_settings_reach_the_map(tmp_path):
@@ -342,7 +348,7 @@ def test_convert_writes_graph_and_relate_rebuilds_the_same_one(fixtures_dir, tmp
     assert not graph_file.exists()  # a stale map would point at old files
 
 
-def test_relate_reuses_the_vectors_of_convert(fake_embedder, tmp_path, monkeypatch):
+def test_relate_reuses_the_vectors_of_convert(fake_embedder, tmp_path, monkeypatch, available):
     words = ["alpha", "beta", "gamma", "alpha", "beta", "gamma", "alpha"]
     src = tmp_path / "book.md"
     src.write_text("\n\n".join(f"# Part {i}\n\n{(w + ' ') * 60}" for i, w in enumerate(words)))
@@ -353,10 +359,11 @@ def test_relate_reuses_the_vectors_of_convert(fake_embedder, tmp_path, monkeypat
 
     monkeypatch.setattr("doc2topics.relate.graph.make_embeddings", no_model)
     out = tmp_path / "out"
-    convert(src, out, Config.load(None, vlm={"provider": "none"}, chunking={"max_tokens": 100, "min_tokens": 10}))
+    convert(src, out, Config.load(None, embeddings={"provider": "local"}, chunking={"max_tokens": 100, "min_tokens": 10}))
     fresh = json.loads((out / "graph.json").read_text())
     assert edges(fresh, "similar")
-    assert CliRunner().invoke(app, ["relate", str(out)]).exit_code == 0
+    monkeypatch.setattr(requirements_check, "installed", lambda module: False)  # offline, and the model is gone
+    assert CliRunner().invoke(app, ["relate", str(out), "--embeddings", "local"]).exit_code == 0
     assert json.loads((out / "graph.json").read_text()) == fresh
 
     assert CliRunner().invoke(app, ["relate", str(out), "--embeddings", "none"]).exit_code == 0
@@ -364,7 +371,7 @@ def test_relate_reuses_the_vectors_of_convert(fake_embedder, tmp_path, monkeypat
 
 
 def test_missing_api_key_is_a_short_message_and_keeps_the_map(tmp_path, monkeypatch):
-    pytest.importorskip("langchain_openai")
+    monkeypatch.setattr(requirements_check, "installed", lambda module: True)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     src = tmp_path / "book.md"
     src.write_text("\n\n".join(f"# Part {i}\n\n{'word ' * 60}" for i in range(7)))

@@ -1,0 +1,12 @@
+# Models that run on this computer: passages are compared by meaning and pictures get a short description.
+# Needs the extra packages (pip install 'doc2topics[local]'); the first run downloads about 620 MB of weights.
+# Copy to config.yaml, or pass with `doc2topics convert book.pdf -c config.local.example.yaml`.
+# Every setting left out keeps its default; config.example.yaml lists them all.
+
+embeddings:
+  provider: local
+  model:                   # empty = BAAI/bge-small-en-v1.5
+
+vlm:
+  provider: local
+  model:                   # empty = HuggingFaceTB/SmolVLM-256M-Instruct

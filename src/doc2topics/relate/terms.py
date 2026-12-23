@@ -7,7 +7,6 @@ and links that rest on it alone carry the method `term_model`.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import logging
 import os
@@ -15,13 +14,12 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from ..config import RelateConfig
 from ..ir import Topic
+from ..requirements_check import ensure
 
 log = logging.getLogger(__name__)
 
 MODEL = "fastino/gliner2.5-base-v1"
-INSTALL_HINT = "relate.term_model 'gliner2' needs an extra package: pip install -e '.[gliner2]'"
 # general on purpose, so that they suit a book on any subject
 LABELS = {
     "concept": "A technical term or concept that this book explains or relies on",
@@ -37,24 +35,9 @@ SAVE_EVERY = 50  # passages
 Tagger = Callable[[str], list[str]]
 
 
-class TermModelError(RuntimeError):
-    """The term model can't run; the message is meant for the user."""
-
-
-def uses_term_model(cfg: RelateConfig) -> bool:
-    return cfg.enabled and cfg.concepts and cfg.term_model != "none"
-
-
-def missing_package(cfg: RelateConfig) -> str | None:
-    missing = cfg.term_model == "gliner2" and importlib.util.find_spec("gliner2") is None
-    return INSTALL_HINT if missing else None
-
-
 def make_tagger() -> Tagger:
-    try:
-        from gliner2 import AutoExtractor
-    except ImportError as e:
-        raise TermModelError(INSTALL_HINT) from e
+    ensure("relate.term_model", "gliner2")
+    from gliner2 import AutoExtractor
     from huggingface_hub import snapshot_download
 
     log.info("Loading the term model %s (the first run downloads 1.5 GB)", MODEL)

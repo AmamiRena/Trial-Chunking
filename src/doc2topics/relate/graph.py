@@ -19,7 +19,7 @@ from ..segment.embeddings import make_embeddings
 from .concepts import concept_edges, extract_concepts
 from .links import reference_edges, structural_edges
 from .similar import similar_edges, topic_vectors
-from .terms import tagged_terms, uses_term_model
+from .terms import tagged_terms
 
 GRAPH_FILE = "graph.json"
 
@@ -107,7 +107,7 @@ def write_graph(
             out_dir / ".cache" / f"vectors-{model}.npz",
             rel.similar_piece_tokens,
         )
-    tags = tagged_terms(topics, out_dir / ".cache" / f"terms-{rel.term_model}.json") if uses_term_model(rel) else None
+    tags = tagged_terms(topics, out_dir / ".cache" / f"terms-{rel.term_model}.json") if rel.uses_term_model else None
     graph = build_graph(topics, manifest, rel, vectors, tags)
     (out_dir / GRAPH_FILE).write_text(json.dumps(graph, indent=2, ensure_ascii=False), encoding="utf-8")
     return graph

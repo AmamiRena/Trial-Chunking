@@ -8,8 +8,9 @@ import io
 from pathlib import Path
 from typing import Protocol
 
-from ..config import VlmConfig
+from ..config import VlmConfig, openrouter_client_kwargs
 from ..ir import Block
+from ..requirements_check import ensure
 from .ask import ask_about_images
 
 PROMPT = (
@@ -61,8 +62,6 @@ class ChatModelCaptioner:
         elif provider == "openrouter":
             from langchain_openai import ChatOpenAI  # OpenRouter speaks the OpenAI chat API
 
-            from ..config import openrouter_client_kwargs
-
             self.llm = ChatOpenAI(model=model, max_tokens=max_tokens, temperature=0, **openrouter_client_kwargs())
         else:
             from langchain_openai import ChatOpenAI  # reads OPENAI_API_KEY
@@ -85,12 +84,10 @@ class ChatModelCaptioner:
 def make_captioner(cfg: VlmConfig) -> Captioner | None:
     if cfg.provider == "none":
         return None
-    try:
-        if cfg.provider == "local":
-            return LocalCaptioner(cfg.model_name, cfg.max_words)
-        return ChatModelCaptioner(cfg.provider, cfg.model_name, cfg.max_words)
-    except ImportError as e:
-        raise ImportError(f"VLM provider '{cfg.provider}' needs an extra: pip install 'doc2topics[{cfg.provider}]'") from e
+    ensure("vlm.provider", cfg.provider)
+    if cfg.provider == "local":
+        return LocalCaptioner(cfg.model_name, cfg.max_words)
+    return ChatModelCaptioner(cfg.provider, cfg.model_name, cfg.max_words)
 
 
 def caption_pictures(blocks: list[Block], cfg: VlmConfig, cache_file: Path, max_requests: int = 1) -> int:

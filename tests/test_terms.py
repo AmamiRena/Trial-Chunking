@@ -8,11 +8,13 @@ import pytest
 from test_relate import OFFLINE, T, edges, graph, topic
 from typer.testing import CliRunner
 
+from doc2topics import requirements_check
 from doc2topics.cli import app
 from doc2topics.config import Config, RelateConfig
 from doc2topics.pipeline import convert
 from doc2topics.relate import build_graph, terms
-from doc2topics.relate.terms import TermModelError, tagged_terms
+from doc2topics.relate.terms import tagged_terms
+from doc2topics.requirements_check import RequirementError
 
 
 def tagged_graph(topics, tags, **cfg):
@@ -119,7 +121,7 @@ def test_long_passages_are_read_in_pieces(tmp_path):
 # -- end to end
 
 
-def test_convert_and_relate_give_the_same_map(tmp_path, monkeypatch):
+def test_convert_and_relate_give_the_same_map(tmp_path, monkeypatch, available):
     calls = []
     monkeypatch.setattr("doc2topics.relate.graph.tagged_terms", lambda t, c: tagged_terms(t, c, fake_tagger(calls)))
     src = tmp_path / "book.md"
@@ -136,10 +138,10 @@ def test_convert_and_relate_give_the_same_map(tmp_path, monkeypatch):
 
 
 def test_missing_package_is_reported_before_the_document_is_read(tmp_path, monkeypatch):
-    monkeypatch.setattr(terms.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(requirements_check, "installed", lambda module: False)
     src = tmp_path / "a.md"
     src.write_text("# A\n\ntext")
-    with pytest.raises(TermModelError, match="pip install"):
+    with pytest.raises(RequirementError, match="pip install"):
         convert(src, tmp_path / "out", Config.load(None, **OFFLINE, relate={"term_model": "gliner2"}))
     assert not (tmp_path / "out").exists()
     convert(src, tmp_path / "out", Config.load(None, **OFFLINE, relate={"term_model": "gliner2", "enabled": False}))

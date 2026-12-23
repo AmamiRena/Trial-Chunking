@@ -1,14 +1,15 @@
 # Copy to config.yaml (git-ignored) and pass with `doc2topics convert book.pdf -c config.yaml`,
 # or set DOC2TOPICS_CONFIG=config.yaml. API keys come from env vars only:
 # OPENAI_API_KEY, ANTHROPIC_API_KEY, VOYAGE_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY.
+# The defaults run without any model or key beyond the base installation; config.local.example.yaml turns on local ones.
 # openrouter: one key for many vendors; models are "<vendor>/<model>" ids from openrouter.ai/models.
 
-embeddings:
-  provider: local          # local | openai | voyage | openrouter | none (none = headings + token limits only)
+embeddings:                # compares passages by meaning, to split, merge and link topics
+  provider: none           # none (= headings + token limits only) | local | openai | voyage | openrouter
   model:                   # empty = provider default: BAAI/bge-small-en-v1.5 | text-embedding-3-small | voyage-3 | openai/text-embedding-3-small
 
 vlm:                       # picture descriptions for text-only LLM readers
-  provider: local          # local | anthropic | openai | openrouter | none
+  provider: none           # none | local | anthropic | openai | openrouter
   model:                   # empty = default: HuggingFaceTB/SmolVLM-256M-Instruct | claude-haiku-5-5 | gpt-4o-mini | anthropic/claude-haiku-5.5
   max_words: 60
   min_image_px: 48         # drop icons/decorations smaller than this

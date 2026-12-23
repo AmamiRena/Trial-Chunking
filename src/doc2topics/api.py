@@ -21,9 +21,11 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, PlainTextResponse
+from pydantic import ValidationError
 
-from .config import Config
+from .config import Config, explain_errors
 from .pipeline import convert
+from .requirements_check import check_requirements, describe
 from .web.routes import install_web
 
 SUPPORTED = {".pdf", ".epub", ".docx", ".pptx", ".html", ".htm", ".md", ".markdown"}
@@ -35,17 +37,23 @@ app = FastAPI(title="doc2topics", version="0.1.0")
 install_web(app)
 
 
-def _config(overrides: str | None) -> Config:
-    try:
-        return Config.load(None, **(json.loads(overrides) if overrides else {}))
-    except Exception as e:
-        raise HTTPException(422, f"Bad config overrides: {e}") from e
-
-
-async def _save_upload(file: UploadFile) -> tuple[str, Path]:
+def _checked(file: UploadFile, overrides: str | None) -> tuple[str, Config]:
+    """Type and settings of an upload, refused here if they can't work: before anything is stored."""
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in SUPPORTED:
         raise HTTPException(415, f"Unsupported file type '{suffix}'. Supported: {sorted(SUPPORTED)}")
+    try:
+        cfg = Config.load(None, **(json.loads(overrides) if overrides else {}))
+    except ValidationError as e:
+        raise HTTPException(422, f"Bad config overrides: {explain_errors(e)}") from e
+    except Exception as e:
+        raise HTTPException(422, f"Bad config overrides: {e}") from e
+    if missing := check_requirements(cfg, suffix):
+        raise HTTPException(422, f"Can't start: {describe(missing)}")
+    return suffix, cfg
+
+
+async def _save_upload(file: UploadFile, suffix: str) -> tuple[str, Path]:
     job_id = uuid.uuid4().hex[:12]
     job_dir = JOBS_DIR / job_id
     job_dir.mkdir(parents=True)
@@ -78,8 +86,8 @@ def health() -> dict:
 @app.post("/convert")
 async def convert_now(file: UploadFile = File(...), config: str | None = Form(None)) -> dict:
     """Convert and return the manifest with each topic's Markdown inline."""
-    cfg = _config(config)
-    job_id, src = await _save_upload(file)
+    suffix, cfg = _checked(file, config)
+    job_id, src = await _save_upload(file, suffix)
     manifest = await run_in_threadpool(convert, src, src.parent / "out", cfg)
     jobs[job_id] = {"status": "done", "manifest": manifest}
     return _with_markdown(job_id, manifest)
@@ -87,8 +95,8 @@ async def convert_now(file: UploadFile = File(...), config: str | None = Form(No
 
 @app.post("/jobs", status_code=202)
 async def submit(file: UploadFile = File(...), config: str | None = Form(None)) -> dict:
-    cfg = _config(config)
-    job_id, src = await _save_upload(file)
+    suffix, cfg = _checked(file, config)
+    job_id, src = await _save_upload(file, suffix)
     jobs[job_id] = {"status": "queued"}
 
     def run() -> None:

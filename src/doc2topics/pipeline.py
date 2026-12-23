@@ -21,8 +21,9 @@ from .ingest.assets import AssetWriter
 from .ir import Block
 from .relate import GRAPH_FILE, write_graph
 from .relate.graph import read_topics
-from .relate.terms import TermModelError, missing_package, uses_term_model
 from .render.index import write_output
+from .requirements_check import RequirementError, check_requirements
+from .run_logging import log_scope
 from .segment import segment
 from .segment.embeddings import make_embeddings
 from .stages import (
@@ -147,13 +148,21 @@ def convert(
     src, out_dir = Path(src), Path(out_dir)
     if until not in STAGES:
         raise ValueError(f"Unknown stage '{until}'. Stages: {', '.join(STAGES)}")
-    if until == "relate" and uses_term_model(cfg.relate) and (problem := missing_package(cfg.relate)):
-        raise TermModelError(problem)  # now, not after minutes of reading the document
+    with log_scope():
+        return _convert(src, out_dir, cfg, on_stage, until)
+
+
+def _convert(src: Path, out_dir: Path, cfg: Config, on_stage: Callable[[str], None], until: str) -> dict:
     sha = _sha256(src)
     cache = out_dir / ".cache"
     store = StageStore(cache)
-    store.start_run()
     suffix = src.suffix.lower()
+    # Said now, not after minutes of reading. Once a document has been read, what the later stages need may be
+    # stored as well; then each of them only asks for its model when an answer is missing.
+    missing = check_requirements(cfg, suffix, "convert", until)
+    if missing and not store.has("read", _read_settings(src, cfg), sha):
+        raise RequirementError(missing)
+    store.start_run()
     requests = cfg.resources.max_requests
     embedder = once(lambda: make_embeddings(cfg.embeddings))  # loaded by the first stage that needs it
 
@@ -270,7 +279,8 @@ def relate_again(out_dir: str | Path, cfg: Config | None = None) -> dict:
         return _relate_outcome(graph, out_dir, folder)
 
     files = digest_of([out_dir / t["file"] for t in manifest["topics"]], out_dir)
-    StageStore(out_dir / ".cache").run("relate", _relate_settings(cfg), f"files {files}", relate, reuse=False)
+    with log_scope():
+        StageStore(out_dir / ".cache").run("relate", _relate_settings(cfg), f"files {files}", relate, reuse=False)
     return graph
 
 

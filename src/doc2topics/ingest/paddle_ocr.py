@@ -16,6 +16,7 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
+from ..requirements_check import ensure
 from .ocr import OcrError, OcrPage
 from .paddle_worker import MARK
 
@@ -24,7 +25,7 @@ log = logging.getLogger(__name__)
 DPI = 200
 WORKER = Path(__file__).with_name("paddle_worker.py")
 INSTALL_HINT = (
-    "PaddleOCR isn't installed. Create its own environment in this folder: python3.12 -m venv .venv-paddle && "
+    "create its own environment in this folder: python3.12 -m venv .venv-paddle && "
     ".venv-paddle/bin/pip install paddlepaddle 'paddleocr[doc-parser]' 'tokenizers<1' onnxruntime "
     "(Intel Macs: paddlepaddle==3.0.0 onnxruntime==1.23.2)"
 )
@@ -51,9 +52,8 @@ def paddle_python() -> str | None:
 
 
 def read_pages(src: Path, pages: list[int], model: str, max_requests: int = 1) -> Iterator[OcrPage]:
+    ensure("pdf.ocr_engine", "paddleocr")
     python = paddle_python()
-    if python is None:
-        raise OcrError(INSTALL_HINT)
     import pypdfium2 as pdfium  # ships with docling
 
     with tempfile.TemporaryDirectory(prefix="doc2topics-paddle-") as tmp, open(Path(tmp, "log.txt"), "w+") as errors:

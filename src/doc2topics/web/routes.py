@@ -17,9 +17,10 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
 from ..config import Config
+from ..requirements_check import check_requirements, describe
 from .library import Document, Library, LibraryError, convert_document, relate_document
 from .render import topic_html
-from .settings import Settings, SettingsError, missing_requirements
+from .settings import Settings, SettingsError
 
 STATIC = Path(__file__).parent / "static"
 PAGE_HEADERS = {
@@ -77,20 +78,14 @@ def _overrides(raw: str | None) -> dict[str, Any]:
 
 def _ready_config(ws: Workspace, overrides: dict, suffix: str) -> Config:
     cfg = ws.settings.config(overrides)
-    problems = missing_requirements(cfg, suffix)
-    if problems:
-        raise SettingsError(f"Can't start: {'; '.join(problems)}. Add it in Settings, or choose another provider.")
+    if missing := check_requirements(cfg, suffix):
+        raise SettingsError(f"Can't start: {describe(missing)}. Add it in Settings, or choose another provider.")
     return cfg
 
 
 def _start(ws: Workspace, doc: Document, kind: str, cfg: Config) -> dict:
-    def explain(e: Exception) -> str:
-        message = str(e) or type(e).__name__
-        problems = missing_requirements(cfg, "")
-        return f"{message} ({'; '.join(problems)})" if problems else message
-
     work = convert_document if kind == "convert" else relate_document
-    ws.library.submit(doc, kind, lambda on_stage: work(doc, cfg, on_stage), explain)
+    ws.library.submit(doc, kind, lambda on_stage: work(doc, cfg, on_stage))
     return ws.library.describe(doc)
 
 

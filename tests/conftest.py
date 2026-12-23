@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 from langchain_core.embeddings import Embeddings
 
+from doc2topics import requirements_check
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -27,3 +29,10 @@ def fake_embedder():
 @pytest.fixture
 def fixtures_dir():
     return FIXTURES
+
+
+@pytest.fixture
+def available(monkeypatch):
+    """Every optional package and API key seems to be there, for tests that put a stand-in in their place."""
+    monkeypatch.setattr(requirements_check, "installed", lambda module: True)
+    monkeypatch.setattr(requirements_check, "has_key", lambda name: True)

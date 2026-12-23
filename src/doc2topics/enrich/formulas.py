@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..ir import Block
+from ..requirements_check import ensure
 from .ask import ask_about_images
 
 log = logging.getLogger(__name__)
@@ -165,10 +166,8 @@ def clean_latex(reply: str) -> str:
 def make_transcriber(provider: str, model: str):
     from .captions import ChatModelCaptioner
 
-    try:
-        return ChatModelCaptioner(provider, model, prompt=PROMPT, max_tokens=800)
-    except ImportError as e:
-        raise ImportError(f"Formula repair via '{provider}' needs an extra: pip install 'doc2topics[{provider}]'") from e
+    ensure("pdf.formula_repair", provider)
+    return ChatModelCaptioner(provider, model, prompt=PROMPT, max_tokens=800)
 
 
 def repair_formulas(

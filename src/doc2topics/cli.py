@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+import yaml
+from pydantic import ValidationError
 
-from .config import Config, MissingKeyError
+from .config import Config, explain_errors
 from .ingest.ocr import OcrError
 from .ingest.pages import PageRangeError
-from .relate.terms import TermModelError
 from .render.markdown import slugify
+from .requirements_check import RequirementError
 from .stages import STAGES, StageStore
 
 app = typer.Typer(
@@ -25,16 +27,43 @@ app = typer.Typer(
 )
 
 
+def _fail(message: str) -> typer.Exit:
+    typer.echo(f"Error: {message}", err=True)
+    return typer.Exit(1)
+
+
 @contextmanager
-def _key_errors_as_message():
+def _errors_as_message():
     try:
         yield
-    except MissingKeyError as e:
-        typer.echo(f"Error: {e}. Set it in this terminal, or pick another provider, e.g. --embeddings local.", err=True)
-        raise typer.Exit(1) from None
-    except (OcrError, PageRangeError, TermModelError) as e:
-        typer.echo(f"Error: {e}", err=True)
-        raise typer.Exit(1) from None
+    except RequirementError as e:
+        keys = "Set the key in this terminal, or choose" if any(m.kind == "key" for m in e.missing) else "Or choose"
+        raise _fail(f"{e}. {keys} another provider, e.g. --embeddings none.") from None
+    except (OcrError, PageRangeError) as e:
+        raise _fail(str(e)) from None
+
+
+def _load_config(path: Path | None, **sections: dict) -> Config:
+    try:
+        return Config.load(path, **sections)
+    except ValidationError as e:
+        raise _fail(explain_errors(e)) from None
+    except (OSError, ValueError, yaml.YAMLError) as e:  # the file itself can't be used
+        raise _fail(f"{path or os.environ.get('DOC2TOPICS_CONFIG')}: {e}") from None
+
+
+def _page_range(text: str) -> tuple[int, int]:
+    first, dash, last = text.partition("-")
+    try:
+        return int(first), int(last if dash else first)
+    except ValueError:
+        raise typer.BadParameter(f"--pages takes a page or a range such as 1-12, not '{text}'") from None
+
+
+def _split_level(text: str) -> int | str:
+    if text != "auto" and not text.isdigit():
+        raise typer.BadParameter(f"--split-level takes 'auto' or a heading depth such as 1, not '{text}'")
+    return text if text == "auto" else int(text)
 
 
 @app.callback()
@@ -49,8 +78,8 @@ def convert(
     src: Path = typer.Argument(..., exists=True, dir_okay=False, help="PDF, EPUB, DOCX, HTML or Markdown file."),
     out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output folder (default: out/<file-name>)."),
     config: Optional[Path] = typer.Option(None, "--config", "-c", exists=True, help="YAML config file."),
-    embeddings: Optional[str] = typer.Option(None, help="local | openai | voyage | openrouter | none"),
-    vlm: Optional[str] = typer.Option(None, help="local | anthropic | openai | openrouter | none"),
+    embeddings: Optional[str] = typer.Option(None, help="Compares passages, to split and link by meaning: none (default) | local | openai | voyage | openrouter"),
+    vlm: Optional[str] = typer.Option(None, help="Describes pictures: none (default) | local | anthropic | openai | openrouter"),
     max_tokens: Optional[int] = typer.Option(None, help="Upper size of a topic."),
     min_tokens: Optional[int] = typer.Option(None, help="Topics smaller than this get merged."),
     split_level: Optional[str] = typer.Option(None, help="'auto' or heading depth (1 = chapters)."),
@@ -69,25 +98,21 @@ def convert(
     """
     from .pipeline import convert as run
 
-    page_range = tuple(int(p) for p in pages.split("-", 1)) if pages else None
-    if page_range and len(page_range) == 1:
-        page_range = (page_range[0], page_range[0])
-    level = None if split_level is None else (split_level if split_level == "auto" else int(split_level))
     if ocr_engine and ocr is None:
         ocr = True
     if until not in STAGES:
         raise typer.BadParameter(f"--until must be one of: {', '.join(STAGES)}")
-    cfg = Config.load(
+    cfg = _load_config(
         config,
         embeddings={"provider": embeddings},
         vlm={"provider": vlm},
-        chunking={"max_tokens": max_tokens, "min_tokens": min_tokens, "split_level": level},
-        pdf={"ocr": ocr, "ocr_engine": ocr_engine, "page_range": page_range, "formula_repair": formula_repair},
+        chunking={"max_tokens": max_tokens, "min_tokens": min_tokens, "split_level": _split_level(split_level) if split_level else None},
+        pdf={"ocr": ocr, "ocr_engine": ocr_engine, "page_range": _page_range(pages) if pages else None, "formula_repair": formula_repair},
         relate={"term_model": term_model},
         resources={"max_requests": max_requests, "batch_pages": batch_pages},
     )
     out = out or Path("out") / slugify(src.stem)
-    with _key_errors_as_message():
+    with _errors_as_message():
         manifest = run(src, out, cfg, until=until)
     if not manifest:
         typer.echo(f"Stopped after '{until}'. Run the same command without --until to go on from there.")
@@ -103,7 +128,7 @@ def convert(
 def relate(
     out_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Output folder of an earlier `convert`."),
     config: Optional[Path] = typer.Option(None, "--config", "-c", exists=True, help="YAML config file."),
-    embeddings: Optional[str] = typer.Option(None, help="For `similar` links: local | openai | voyage | openrouter | none"),
+    embeddings: Optional[str] = typer.Option(None, help="For `similar` links: none (default) | local | openai | voyage | openrouter"),
     term_model: Optional[str] = typer.Option(None, help="Also link terms that are never defined, found by a local model: none | gliner2"),
 ) -> None:
     """Rebuild graph.json from existing topic files, without converting the source again."""
@@ -112,8 +137,8 @@ def relate(
 
     if not (out_dir / "manifest.json").exists():
         raise typer.BadParameter(f"{out_dir} has no manifest.json; run `doc2topics convert` first")
-    cfg = Config.load(config, embeddings={"provider": embeddings}, relate={"term_model": term_model})
-    with _key_errors_as_message():
+    cfg = _load_config(config, embeddings={"provider": embeddings}, relate={"term_model": term_model})
+    with _errors_as_message():
         graph = relate_again(out_dir, cfg)
     counts = Counter(e["type"] for e in graph["edges"])
     summary = ", ".join(f"{n} {kind}" for kind, n in counts.most_common())
