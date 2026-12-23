@@ -16,6 +16,7 @@ from ..ir import Topic
 from ..segment.semantic import make_units
 from ..segment.windows import SIMILAR, Window, unit_rows, weighted_sums, windows
 from .links import Edge
+from .neighbors import nearest_pairs
 
 
 def pieces(topic: Topic, max_tokens: int) -> list[Window]:
@@ -29,6 +30,17 @@ def topic_vectors(topics: list[Topic], embedder: Embeddings, piece_tokens: int) 
     return unit_rows(weighted_sums(embedder, [pieces(t, piece_tokens) for t in topics]))
 
 
+def _specific(vectors: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """What sets each topic apart from the average of the document, as rows of length 1. Zeros if that is nothing. Made
+    in place, as the vectors of a long document take hundreds of megabytes."""
+    out = vectors - vectors.sum(axis=0) / np.count_nonzero(known)  # those that aren't known are zero
+    out[~known] = 0
+    lengths = np.sqrt(np.einsum("ij,ij->i", out, out))
+    lengths[lengths < 1e-6] = np.inf  # only the rounding of the embeddings
+    out /= lengths[:, None]
+    return out
+
+
 def similar_edges(vectors: np.ndarray, structure: list[Edge], cfg: RelateConfig) -> list[Edge]:
     """Mutual nearest neighbours that the document structure doesn't already connect (later -> earlier topic)."""
     n = len(vectors)
@@ -37,26 +49,11 @@ def similar_edges(vectors: np.ndarray, structure: list[Edge], cfg: RelateConfig)
     known = vectors.any(axis=1)
     if not known.any():
         return []
-    centered = unit_rows(np.where(known[:, None], vectors - vectors[known].mean(axis=0), 0))
-    scores = centered @ centered.T
-
-    eligible = known[:, None] & known[None, :] & ~np.eye(n, dtype=bool)
-    split_root = list(range(n))  # all parts of one split section count as the same topic
+    centered = _specific(vectors, known)
+    groups = list(range(n))  # all parts of one split section count as the same topic
     for e in structure:
-        eligible[e.src, e.dst] = eligible[e.dst, e.src] = False
         if e.type == "continues":
-            split_root[e.src] = split_root[e.dst]
-    roots = np.array(split_root)
-    eligible &= roots[:, None] != roots[None, :]
-
-    pairs = [(i, j) for i in range(n) for j in range(i) if eligible[i, j]]
-    if not pairs:
-        return []
-    threshold = max(cfg.similar_min_score, float(np.percentile([scores[p] for p in pairs], cfg.similar_percentile)))
-    ranked = np.where(eligible, scores, -np.inf)
-    nearest = [set(np.argsort(-row, kind="stable")[: cfg.max_similar_edges].tolist()) for row in ranked]
-    return [
-        Edge(i, j, "similar", "embedding", cfg.confidence.embedding, score=round(float(scores[i, j]), 3))
-        for i, j in pairs
-        if scores[i, j] > 0 and scores[i, j] >= threshold and j in nearest[i] and i in nearest[j]
-    ]
+            groups[e.src] = groups[e.dst]
+    linked = {(e.src, e.dst) for e in structure}
+    pairs = nearest_pairs(centered, known, np.array(groups), linked, cfg.max_similar_edges, cfg.similar_percentile, cfg.similar_min_score)
+    return [Edge(i, j, "similar", "embedding", cfg.confidence.embedding, score=round(float(centered[i] @ centered[j]), 3)) for i, j in pairs]

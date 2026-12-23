@@ -19,7 +19,7 @@ from doc2topics.publish import PublishError, resolve_export
 from doc2topics.relate import build_graph
 from doc2topics.relate.concepts import expand_abbreviation, is_term, normalize_formula
 from doc2topics.relate.graph import topic_keys
-from doc2topics.relate.similar import pieces, topic_vectors
+from doc2topics.relate.similar import pieces
 from doc2topics.segment.semantic import split_oversized
 
 
@@ -66,11 +66,12 @@ def test_split_parts_are_chained():
     assert set(edges(g, "continues")) == {(f"{k + 1:02}", "continues", f"{k:02}") for k in range(1, len(parts))}
 
 
-def test_keys_survive_rechunking_and_stay_unique():
+def test_keys_are_unique_and_only_topics_of_the_same_title_change_them():
     a, b, c = topic("Risk", path=["1 Bonds"]), topic("Risk", path=["2 Loans"]), topic("Risk", path=["2 Loans"])
     before = topic_keys([a, b, c])
     assert len(set(before)) == 3
     assert topic_keys([topic("New first topic"), a, b, c])[1:] == before
+    assert topic_keys([topic("Risk", path=["2 Loans"]), a, b, c])[1:] != before  # which is why they are no citations
 
 
 # --- explicit references -----------------------------------------------------------------------
@@ -385,6 +386,11 @@ def test_confidence_picks_the_definition_and_zero_rejects_it():
     g = graph(topics, confidence={"label": 0, "formula": 0.7})
     assert set(edges(g, "prerequisite", "also_defines")) == {("02", "prerequisite", "01"), ("03", "prerequisite", "01")}
     assert all(e["confidence"] == 0.7 for e in g["edges"] if e["method"] == "concept")
+
+
+def test_topics_that_all_say_the_same_are_not_similar():
+    same = np.full((8, 5), 0.3) / np.sqrt(5 * 0.09)  # the average differs from them by rounding only
+    assert not edges(graph([topic(f"T{n}") for n in range(8)], same, similar_percentile=0), "similar")
 
 
 def test_similar_settings():
