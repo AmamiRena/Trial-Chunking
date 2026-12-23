@@ -12,7 +12,6 @@ import json
 import logging
 import shutil
 from collections.abc import Callable
-from functools import cache as once
 from pathlib import Path
 
 from .config import Config
@@ -38,7 +37,7 @@ from .render.index import write_manifest, write_output
 from .requirements_check import RequirementError, check_requirements
 from .run_logging import log_scope
 from .segment import segment
-from .segment.embeddings import make_embeddings
+from .segment.embeddings import lazy_embeddings
 from .stages import (
     STAGES,
     Outcome,
@@ -172,7 +171,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
     store.start_run()
     suffix = src.suffix.lower()
     requests = cfg.resources.max_requests
-    embedder = once(lambda: make_embeddings(cfg.embeddings))  # loaded by the first stage that needs it
+    embedder = lazy_embeddings(cfg.embeddings)
 
     def read(folder: Path) -> Outcome:
         from .ingest.docling_io import parts_folder
@@ -210,7 +209,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
 
     def split(folder: Path) -> Outcome:
         blocks, _ = load_stored_blocks(latest.folder)
-        topics = segment(blocks, cfg.chunking, embedder(), title)
+        topics = segment(blocks, cfg.chunking, embedder, title)
         link_assets(latest.folder, folder)
         save_topics(folder, topics)
         return Outcome(f"{len(topics)} topics")
@@ -223,8 +222,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
         return Outcome(f"{len(manifest['topics'])} topic files, {manifest['total_tokens']} tokens")
 
     def relate(folder: Path) -> Outcome:
-        loaded = embedder() if embedder.cache_info().currsize else None  # else only if a text isn't cached
-        return _relate_outcome(write_graph(load_topics(latest.folder), folder, manifest, cfg, cache, loaded))
+        return _relate_outcome(write_graph(load_topics(latest.folder), folder, manifest, cfg, cache, embedder))
 
     def done(stage: str) -> bool:
         return list(STAGES).index(stage) >= list(STAGES).index(until)
@@ -285,7 +283,7 @@ def relate_again(out_dir: str | Path, cfg: Config | None = None) -> dict:
     _published(out_dir)
 
     def relate(folder: Path) -> Outcome:
-        graph.update(write_graph(topics, folder, manifest, cfg, out_dir / ".cache"))
+        graph.update(write_graph(topics, folder, manifest, cfg, out_dir / ".cache", lazy_embeddings(cfg.embeddings)))
         return _relate_outcome(graph)
 
     with log_scope(), output_lock(out_dir):

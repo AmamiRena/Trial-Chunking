@@ -352,14 +352,15 @@ def test_relate_reuses_the_vectors_of_convert(fake_embedder, tmp_path, monkeypat
     words = ["alpha", "beta", "gamma", "alpha", "beta", "gamma", "alpha"]
     src = tmp_path / "book.md"
     src.write_text("\n\n".join(f"# Part {i}\n\n{(w + ' ') * 60}" for i, w in enumerate(words)))
-    monkeypatch.setattr("doc2topics.pipeline.make_embeddings", lambda cfg: fake_embedder)
+    provider = "doc2topics.segment.embeddings.make_embeddings"
+    monkeypatch.setattr(provider, lambda cfg: fake_embedder)
+    out = tmp_path / "out"
+    convert(src, out, Config.load(None, embeddings={"provider": "local"}, chunking={"max_tokens": 100, "min_tokens": 10}))
 
     def no_model(cfg):
         raise AssertionError("relate embedded text that convert had already cached")
 
-    monkeypatch.setattr("doc2topics.relate.graph.make_embeddings", no_model)
-    out = tmp_path / "out"
-    convert(src, out, Config.load(None, embeddings={"provider": "local"}, chunking={"max_tokens": 100, "min_tokens": 10}))
+    monkeypatch.setattr(provider, no_model)
     fresh = json.loads((out / "graph.json").read_text())
     assert edges(fresh, "similar")
     monkeypatch.setattr(requirements_check, "installed", lambda module: False)  # offline, and the model is gone

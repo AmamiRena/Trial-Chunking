@@ -39,7 +39,7 @@ STAGES = {  # in order; the names are shown to the user
     "render": "Writing topic files",
     "relate": "Linking topics",
 }
-VERSIONS = dict.fromkeys(STAGES, 1)  # raise one when its stage's code changes results, so stored ones are redone
+VERSIONS = {**dict.fromkeys(STAGES, 1), "segment": 2}  # raise one when its stage's code changes results, so stored ones are redone
 
 _BOOKKEEPING = {"record.json", "log.txt"}
 
@@ -256,7 +256,7 @@ def link_assets(source: Path, target: Path) -> None:
             shutil.copy2(picture, new)
 
 
-_FIELDS = ("kind", "md", "level", "page", "asset", "caption", "description", "size", "pinned", "suspect", "tokens")
+_FIELDS = ("kind", "md", "level", "page", "asset", "caption", "description", "size", "pinned", "guessed", "suspect", "tokens")
 _DEFAULTS = Block(kind="", md="")
 
 
@@ -287,9 +287,9 @@ def load_blocks(folder: Path) -> tuple[list[Block], str | None]:
 
 
 def save_topics(folder: Path, topics: list[Topic]) -> None:
-    write_json(folder / "topics.json", {"topics": [{"title": t.title, "path": t.path, "blocks": [_pack(b) for b in t.blocks]} for t in topics]})
+    write_json(folder / "topics.json", {"topics": [{"title": t.title, "path": t.path, "chapter": t.chapter, "blocks": [_pack(b) for b in t.blocks]} for t in topics]})
 
 
 def load_topics(folder: Path) -> list[Topic]:
     data = json.loads((folder / "topics.json").read_text(encoding="utf-8"))
-    return [Topic(t["title"], t["path"], [_unpack(b, folder) for b in t["blocks"]]) for t in data["topics"]]
+    return [Topic(t["title"], t["path"], [_unpack(b, folder) for b in t["blocks"]], t["chapter"]) for t in data["topics"]]

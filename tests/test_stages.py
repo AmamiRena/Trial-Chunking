@@ -17,10 +17,10 @@ from doc2topics.config import Config
 from doc2topics.enrich import captions
 from doc2topics.ingest import docling_io, ocr
 from doc2topics.ingest.assets import AssetWriter
-from doc2topics.ir import Block
+from doc2topics.ir import Block, Topic
 from doc2topics.pipeline import convert
 from doc2topics.publish import OutputConflict
-from doc2topics.stages import Outcome, StageStore, load_blocks, save_blocks
+from doc2topics.stages import Outcome, StageStore, load_blocks, load_topics, save_blocks, save_topics
 
 
 def make_pdf(path, pages):
@@ -52,7 +52,7 @@ def book(tmp_path, monkeypatch, available):
         def engine(self, src, pages, model, max_requests):
             for n in pages:
                 self.read.append(n)
-                text = f"# Part {n}\n\n" + f"Duration is defined as price sensitivity number {n}. " * 8 + "\n\n![](p.png)\n"
+                text = f"# Lesson {n}\n\n" + f"Duration is defined as price sensitivity number {n}. " * 8 + "\n\n![](p.png)\n"
                 yield ocr.OcrPage(n, text, {"p.png": png(n)})
 
         def describe(self, image):
@@ -146,6 +146,41 @@ def test_editing_published_files_does_not_touch_the_stored_ones(book):
         p.unlink()  # or moved somewhere else
     book.convert()
     assert book.files() == first and set(book.status().values()) == {"reused", "skipped", "done"} and book.status()["captions"] == "reused"
+
+
+@pytest.fixture
+def provider(monkeypatch, fake_embedder):
+    """Stands in for every embedding provider; `built` lists those that were loaded, `asked` the texts of each request."""
+
+    class Provider:
+        built, asked = [], []
+
+        def embed_documents(self, texts):
+            self.asked.append(list(texts))
+            return fake_embedder.embed_documents(texts)
+
+    monkeypatch.setattr("doc2topics.segment.embeddings.make_embeddings", lambda cfg: Provider.built.append(cfg.provider) or Provider())
+    return Provider
+
+
+def test_no_embedding_model_is_loaded_when_nothing_depends_on_it(book, provider):
+    book.convert(embeddings={"provider": "openai"}, relate={"similarity": False}, chunking={"max_tokens": 500, "min_tokens": 20})
+    assert book.status()["segment"] == "done" and len(book.files()) > 4 and provider.built == provider.asked == []
+
+
+def test_one_decision_only_embeds_its_own_texts(tmp_path, provider, available):
+    src = tmp_path / "notes.md"
+    src.write_text(f"# Bonds\n\n{'alpha ' * 60}\n\n## Detail\n\nbeta beta\n\n# Loans\n\n{'beta ' * 60}\n\n# Rates\n\n{'gamma ' * 60}\n")
+    cfg = Config.load(None, embeddings={"provider": "openai"}, relate={"similarity": False}, chunking={"max_tokens": 200, "min_tokens": 20, "split_level": 2})
+    topics = convert(src, tmp_path / "out", cfg)["topics"]
+    assert [t["title"] for t in topics] == ["Bonds", "Loans", "Rates"]
+    assert provider.built == ["openai"] and [[t.split()[0] for t in texts] for texts in provider.asked] == [["Bonds", "Detail", "Loans"]]
+
+
+def test_stored_topics_keep_their_chapter(tmp_path):
+    topics = [Topic("Introduction", [], [Block(kind="text", md=f"text {n}")], chapter=n) for n in (1, 2)]
+    save_topics(tmp_path, topics)
+    assert load_topics(tmp_path) == topics
 
 
 # -- failures and logs

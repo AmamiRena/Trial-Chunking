@@ -144,3 +144,26 @@ def test_end_of_a_chapter_is_not_merged_into_the_next(fake_embedder):
     ]
     merged = merge_undersized(topics, fake_embedder, ChunkingConfig(min_tokens=100, max_tokens=1000))
     assert [t.title for t in merged] == ["Wrap-up", "Ch 5"]
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+@pytest.mark.parametrize("first, second", [("Probability", "Statistics"), ("Introduction", "Introduction")])
+def test_short_chapters_stay_apart(fake_embedder, first, second, embedded):
+    blocks = [H(first, 1, pinned=True), T("alpha", 1, n=5), H(second, 2, pinned=True), T("alpha", 2, n=6)]
+    topics = segment(blocks, ChunkingConfig(), fake_embedder if embedded else None, "Book")
+    assert [(t.title, t.path, t.chapter, [b.md for b in t.blocks]) for t in topics] == [
+        (first, [], 1, [first, "alpha alpha alpha alpha alpha"]),
+        (second, [], 2, [second, "alpha alpha alpha alpha alpha alpha"]),
+    ]
+    by_hand = [Topic(t.title, t.path, t.blocks) for t in topics]  # nobody counted the chapters
+    assert merge_undersized(by_hand, fake_embedder if embedded else None, ChunkingConfig()) == by_hand
+
+
+def test_text_is_not_filed_under_a_later_bookmark():
+    """Also between sections of one chapter, which have the same breadcrumb."""
+    blocks = [
+        H("Bonds", 1, pinned=True), H("Pricing", 1, level=2, pinned=True), T(page=1, n=5), H("Yield", 1, level=2, pinned=True), T(page=1, n=5),
+        H("Note", 1, level=3), T(page=1, n=5),
+    ]  # fmt: skip
+    topics = segment(blocks, ChunkingConfig(split_level=3), None, "Book")
+    assert [(t.title, [b.md for b in t.blocks if b.kind == "heading"]) for t in topics] == [("Pricing", ["Bonds", "Pricing"]), ("Note", ["Yield", "Note"])]

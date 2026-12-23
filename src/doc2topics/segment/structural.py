@@ -12,6 +12,8 @@ from ..ir import Block, Topic
 # "3.2.1 Prepayment", "Chapter 4 ...", "2) Risk" -> depth from the numbering
 _NUMBERED = re.compile(r"^\s*(?:(chapter|part|section)\s+)?(\d{1,3}(?:\.\d{1,3})*)[.):]?\s+\S", re.I)
 _NUMBER_COLON = re.compile(r"^[A-Z].*\d:$")
+# "Chapter 3", "CHAPTER 3: Bonds", "Part II", "Part Two"
+_CHAPTER = re.compile(r"^\W*(chapter|part)\s+(?:\d{1,3}|[ivx]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b", re.I)
 
 
 def clean_heading_text(text: str) -> str:
@@ -100,25 +102,22 @@ def _infer_flat(headings: list[Block]) -> None:
     """
     parsed = []
     for b in headings:
+        b.guessed = True
         m = _NUMBERED.match(b.md)
-        parsed.append((b, (m.group(1) or "").lower() if m else None, m.group(2) if m else None))
+        parsed.append((b, bool(_CHAPTER.match(b.md)), m.group(2) if m else None))
 
     dotted = [num for _, _, num in parsed if num and "." in num]
-    ranks = None if dotted else size_ranks([b.size for b in headings])
-    if ranks:
-        chapters = [word in ("chapter", "part") for _, word, _ in parsed]
-        for b, rank, is_chapter in zip(headings, ranks, chapters):
-            b.level = 1 if is_chapter else rank + any(chapters)
-        return
-    if not dotted:  # simple numbering only: "3 Bonds" chapters at level 1, everything else level 1
-        for b, word, num in parsed:
-            if num:
-                b.level = 1 if word in ("chapter", "part") else num.count(".") + 1
+    if not dotted:
+        chapters = any(is_chapter for _, is_chapter, _ in parsed)
+        ranks = size_ranks([b.size for b in headings])
+        for i, (b, is_chapter, num) in enumerate(parsed):
+            level = ranks[i] if ranks else 1 if num else b.level
+            b.level = 1 if is_chapter else level + chapters
         return
 
     numbered_ctx, plain_ctx = 1, 1  # level of the last numbered section / last non-list heading
-    for i, (b, word, num) in enumerate(parsed):
-        if word in ("chapter", "part"):
+    for i, (b, is_chapter, num) in enumerate(parsed):
+        if is_chapter:
             b.level = numbered_ctx = plain_ctx = 1
         elif num and "." in num:
             b.level = numbered_ctx = plain_ctx = num.count(".") + 1
@@ -130,6 +129,48 @@ def _infer_flat(headings: list[Block]) -> None:
                 b.level = plain_ctx + 1
         else:
             b.level = plain_ctx = numbered_ctx + 1
+
+
+def _chapter_headings(headings: list[Block]) -> dict[int, str]:
+    """id(heading) -> "part" or "chapter", where that is certain: the outermost bookmarks, "Chapter 3" or "Part II",
+    and "3 Bonds" if a "3.1 ..." follows it, or follows another such heading of the same level."""
+    root = min((b.level for b in headings if b.pinned), default=None)
+    numbers = [m.group(2) if (m := _NUMBERED.match(b.md)) and not _CHAPTER.match(b.md) else "" for b in headings]
+    levels, following = set(), ""
+    for b, number in zip(reversed(headings), reversed(numbers)):
+        if number.isdigit() and following.startswith(f"{number}."):
+            levels.add(b.level)
+        following = number or following
+    kinds = {}
+    for b, number in zip(headings, numbers):
+        if m := _CHAPTER.match(b.md):
+            kinds[id(b)] = m.group(1).lower()
+        elif number.isdigit() and b.level in levels:
+            kinds[id(b)] = "chapter"
+        elif b.pinned and b.level == root:
+            kinds[id(b)] = "part"
+    return kinds
+
+
+def chapter_regions(blocks: list[Block]) -> list[int]:
+    """For every block the number of the chapter it is in. Everything before the first one is 0, and so is a whole
+    document without reliable chapters.
+
+    A chapter lasts until the next heading of its level or above, also if that isn't a chapter ("Appendix"). Parts may
+    contain chapters; "Chapter 3 Summary" and "Part 1" of an exercise inside a chapter don't begin a new one.
+    """
+    kinds = _chapter_headings([b for b in blocks if b.kind == "heading"])
+    regions, number = [], 0
+    current: list[tuple[int, str]] = []  # (level, kind) of the part and chapter we are in
+    for b in blocks:
+        if b.kind == "heading":
+            around = [c for c in current if c[0] < b.level]
+            kind = kinds.get(id(b))
+            begins = not around if kind == "part" else kind == "chapter" and all(k == "part" for _, k in around)
+            number += begins or len(around) < len(current)
+            current = [*around, (b.level, kind)] if begins else around
+        regions.append(number)
+    return regions
 
 
 def build_sections(blocks: list[Block], split_level: int, doc_title: str) -> list[Topic]:

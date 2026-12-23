@@ -15,7 +15,6 @@ from ..ingest.assets import SavedPicture
 from ..ingest.markdown import blocks_from_markdown
 from ..ir import Topic
 from ..render.markdown import slugify
-from ..segment.embeddings import make_embeddings
 from .concepts import concept_edges, extract_concepts
 from .links import reference_edges, structural_edges
 from .similar import similar_edges, topic_vectors
@@ -93,20 +92,15 @@ def build_graph(
 
 
 def write_graph(
-    topics: list[Topic], folder: Path, manifest: dict, cfg: Config, cache: Path, embedder: Embeddings | None = None
+    topics: list[Topic], folder: Path, manifest: dict, cfg: Config, cache: Path, embedder: Embeddings | None
 ) -> dict:
-    """Build the map and save it in `folder`. `cache` keeps the answers of the models (the document's `.cache/`).
-    Without `embedder`, the configured one is loaded if the cache lacks a text."""
+    """Build the map and save it in `folder`. `cache` keeps the answers of the models (the document's `.cache/`);
+    `embedder`, the one of the config, is only asked for what isn't there."""
     vectors = None
     rel = cfg.relate
-    if rel.similarity and cfg.embeddings.provider != "none" and len(topics) >= rel.similar_min_topics:
+    if rel.similarity and embedder is not None and len(topics) >= rel.similar_min_topics:
         model = slugify(f"{cfg.embeddings.provider}-{cfg.embeddings.model_name}".replace("/", "-"), max_len=100)
-        vectors = topic_vectors(
-            topics,
-            lambda texts: (embedder or make_embeddings(cfg.embeddings)).embed_documents(texts),
-            cache / f"vectors-{model}.npz",
-            rel.similar_piece_tokens,
-        )
+        vectors = topic_vectors(topics, embedder.embed_documents, cache / f"vectors-{model}.npz", rel.similar_piece_tokens)
     tags = tagged_terms(topics, cache / f"terms-{rel.term_model}.json") if rel.uses_term_model else None
     graph = build_graph(topics, manifest, rel, vectors, tags)
     (folder / GRAPH_FILE).write_text(json.dumps(graph, indent=2, ensure_ascii=False), encoding="utf-8")

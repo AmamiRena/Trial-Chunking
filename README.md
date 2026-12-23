@@ -44,6 +44,8 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
   uploaded, on the command line, in the web app and in the API.
 - **Your files are safe**: a conversion replaces only files it wrote and nobody edited, and readers get the version
   before or the new one, never a mixture, even if the program is killed ([details](#output-folder)).
+- **Chapters stay apart**: short chapters are no longer merged, even if they have the same title, and evenly mixed text
+  is cut into even pieces. An embedding model is only loaded if a decision depends on it.
 - **Independent stages**: every step stores its output and its log, and is only done again when its input or its
   settings changed ([details](#stages)).
 - **Bounded memory**: books are read a few pages at a time and pictures stay on disk
@@ -71,9 +73,12 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
 4. **Segment**: split on the heading tree first (recovered from bookmarks, "3.2.1"-style numbering
    or font sizes when the PDF reports flat headings), then
    - sections over `max_tokens` are split at their own sub-headings (with `split_level: auto`), and
-     what is still too long at **embedding breakpoints** between paragraph units (at the most balanced
-     ones without embeddings) – a table/formula/picture is glued to the paragraph that introduces it and never cut;
-   - sections under `min_tokens` merge into the most similar neighbour, but never into the next chapter.
+     what is still too long at **embedding breakpoints** between paragraph units (at the most balanced ones without
+     embeddings, or where they all look alike) – a table/formula/picture is glued to the paragraph that introduces it
+     and never cut;
+   - sections under `min_tokens` merge into a neighbour with the same parent, else into the most similar one, but never
+     across a chapter or a bookmark. Chapters are the outermost bookmarks, headings such as "Chapter 3" or "Part II", and
+     "3 Bonds" if a "3.1 ..." follows. A section without a neighbour it may join stays small.
 
    However deep the split, every topic keeps all the headings above it (part > chapter > section) in `path`.
 5. **Render** compact Markdown + `00_index.md` + `manifest.json`.

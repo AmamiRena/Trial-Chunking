@@ -45,6 +45,7 @@ class Block:
     image: object = field(default=None, repr=False)
     size: float = 0.0  # heading: estimated font size in points; 0 = unknown
     pinned: bool = False  # heading from the PDF's bookmarks: its level is certain
+    guessed: bool = False  # heading whose level was worked out from numbers or font sizes, as the source gave none
     suspect: bool = False  # formula that looks garbled; repair_formulas re-transcribes it from `image`
     tokens: int = 0
 
@@ -122,6 +123,7 @@ class Topic:
     title: str
     path: list[str]  # breadcrumb of ancestor headings (excluding title)
     blocks: list[Block]
+    chapter: int | None = None  # which chapter it is in, counted through the document (see chapter_regions); None = unknown
 
     @property
     def tokens(self) -> int:

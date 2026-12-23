@@ -45,7 +45,7 @@ relate:
   confidence:
     formula: 0.95         # trust
 """
-BOOK = "\n\n".join(f"# Part {n}\n\n" + f"Duration is defined as price sensitivity number {n}. " * 8 for n in range(1, 5))
+BOOK = "\n\n".join(f"# Lesson {n}\n\n" + f"Duration is defined as price sensitivity number {n}. " * 8 for n in range(1, 5))
 
 
 @pytest.fixture
@@ -173,7 +173,7 @@ def test_convert_read_map_download_delete(client, ws):
     doc = add(client)
     assert doc["name"] == "my-book" and doc["has_source"] and doc["graph"]["nodes"]
     topic = client.get(f"/api/documents/my-book/topics/{doc['topic_list'][0]['file']}").json()
-    assert "<h1>Part 1</h1>" in topic["html"] and topic["markdown"].startswith("---")
+    assert "<h1>Lesson 1</h1>" in topic["html"] and topic["markdown"].startswith("---")
     (ws.library.dir / "my-book" / "01-my-notes.md").write_text("mine")
     with zipfile.ZipFile(io.BytesIO(client.get("/api/documents/my-book/download").content)) as z:
         assert set(z.namelist()) == {"00_index.md", "graph.json", "manifest.json", *(t["file"] for t in doc["topic_list"])}

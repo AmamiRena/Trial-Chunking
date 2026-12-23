@@ -36,7 +36,7 @@ class Book:
         text = []
         for n in range(1, parts + 1):
             Image.new("RGB", (80, 60), (n * 40, 0, 0)).save(folder / f"p{n}.png")
-            text.append(f"# Part {n}\n\n" + f"Duration is defined as price sensitivity number {n}. " * 8 + f"\n\n![](p{n}.png)")
+            text.append(f"# Lesson {n}\n\n" + f"Duration is defined as price sensitivity number {n}. " * 8 + f"\n\n![](p{n}.png)")
         self.src.write_text("\n\n".join(text))
 
     def convert(self, sizes=SMALL, until="relate", **sections) -> dict:
@@ -98,7 +98,7 @@ def test_personal_files_survive_and_only_our_old_ones_disappear(book):
     assert_tidy(book.out, NOTES)
 
 
-@pytest.mark.parametrize("name", ["01-part-1.md", INDEX, GRAPH, MANIFEST, "assets/fig-0002.png"])
+@pytest.mark.parametrize("name", ["01-lesson-1.md", INDEX, GRAPH, MANIFEST, "assets/fig-0002.png"])
 def test_a_personal_file_in_the_place_of_ours_stops_the_first_conversion(book, name):
     (book.out / name).parent.mkdir(parents=True)
     (book.out / name).write_bytes(b"mine")
@@ -123,18 +123,18 @@ def test_a_new_name_that_is_taken_leaves_the_version_before_in_place(book):
 
 def test_edited_files_stop_a_conversion_at_once_and_deleted_ones_come_back(book, monkeypatch):
     book.convert()
-    (book.out / "02-part-2.md").write_text("my own words")
-    (book.out / "03-part-3.md").unlink()
+    (book.out / "02-lesson-2.md").write_text("my own words")
+    (book.out / "03-lesson-3.md").unlink()
     with monkeypatch.context() as m:
         m.setattr(pipeline, "load_blocks", lambda *a: 1 / 0)  # nothing is read, let alone paid for
         with pytest.raises(OutputConflict) as e:
             book.convert(BIG)
-    assert e.value.paths == {"02-part-2.md": "changed since it was written"} and f"doc2topics relate {book.out}" in str(e.value)
-    assert (book.out / "02-part-2.md").read_text() == "my own words" and not (book.out / "03-part-3.md").exists()
+    assert e.value.paths == {"02-lesson-2.md": "changed since it was written"} and f"doc2topics relate {book.out}" in str(e.value)
+    assert (book.out / "02-lesson-2.md").read_text() == "my own words" and not (book.out / "03-lesson-3.md").exists()
     result = CliRunner().invoke(app, ["convert", str(book.src), "-o", str(book.out)])
-    assert result.exit_code == 1 and "02-part-2.md" in result.output and "Traceback" not in result.output
+    assert result.exit_code == 1 and "02-lesson-2.md" in result.output and "Traceback" not in result.output
 
-    (book.out / "02-part-2.md").unlink()
+    (book.out / "02-lesson-2.md").unlink()
     book.convert()
     assert_tidy(book.out)
 
@@ -447,11 +447,11 @@ def test_a_damaged_version_is_put_aside_not_used(book):
     first = book.convert()
     book.convert(BIG)
     stored = book.out / ".revisions" / first["export_id"]
-    (stored / "02-part-2.md").write_text("somebody was here")
+    (stored / "02-lesson-2.md").write_text("somebody was here")
     assert book.convert()["export_id"] == first["export_id"]
     assert_tidy(book.out)
     (aside,) = (book.out / ".revisions").glob("damaged-*")
-    assert (aside / "02-part-2.md").read_text() == "somebody was here"
+    assert (aside / "02-lesson-2.md").read_text() == "somebody was here"
 
 
 # -- checks before anything is replaced
@@ -461,16 +461,16 @@ def damage(draft: Path, what: str) -> None:
     manifest = json.loads((draft / MANIFEST).read_text())
     graph = json.loads((draft / GRAPH).read_text())
     if what == "a topic is gone":
-        (draft / "02-part-2.md").unlink()
+        (draft / "02-lesson-2.md").unlink()
     elif what == "a picture is gone":
         (draft / "assets/fig-0002.png").unlink()
     elif what == "a topic was changed":
-        (draft / "02-part-2.md").write_text("x")
+        (draft / "02-lesson-2.md").write_text("x")
     elif what == "a link":
         (draft / "assets/fig-0002.png").unlink()
         (draft / "assets/fig-0002.png").symlink_to("/etc/hosts")
     elif what == "a path that leads outside":
-        manifest["topics"][0]["file"] = "../01-part-1.md"
+        manifest["topics"][0]["file"] = "../01-lesson-1.md"
     elif what == "an absolute path":
         manifest["topics"][0]["assets"] = ["/etc/hosts"]
     elif what == "one file for two topics":
@@ -538,7 +538,7 @@ def test_relate_takes_over_edited_topics_as_they_are(book):
     first = book.convert()
     edited = {
         name: (book.out / name).read_bytes() + more
-        for name, more in {"02-part-2.md": b"\nFigure 7: my own sketch.\n", "04-part-4.md": b"\n\n\nAs Figure 7 shows,   it works.\n  \n"}.items()
+        for name, more in {"02-lesson-2.md": b"\nFigure 7: my own sketch.\n", "04-lesson-4.md": b"\n\n\nAs Figure 7 shows,   it works.\n  \n"}.items()
     }
     for name, data in edited.items():
         (book.out / name).write_bytes(data)
@@ -557,7 +557,7 @@ def test_relate_takes_over_edited_topics_as_they_are(book):
     graph = json.loads((book.out / GRAPH).read_text())
     ids = {n["key"]: n["id"] for n in graph["nodes"]}
     assert [(ids[e["src"]], ids[e["dst"]]) for e in graph["edges"] if e["type"] == "references"] == [("04", "02")]
-    assert (book.out / ".revisions" / first["export_id"] / "02-part-2.md").read_bytes() != edited["02-part-2.md"]  # still there
+    assert (book.out / ".revisions" / first["export_id"] / "02-lesson-2.md").read_bytes() != edited["02-lesson-2.md"]  # still there
 
     relate_again(book.out)
     assert assert_tidy(book.out) == second
@@ -575,8 +575,8 @@ def test_other_edits_are_not_taken_over(book, name):
 
 def test_relate_says_what_is_missing(book):
     book.convert()
-    (book.out / "02-part-2.md").unlink()
-    with pytest.raises(PublishError, match="02-part-2.md is missing .* Convert the document again"):
+    (book.out / "02-lesson-2.md").unlink()
+    with pytest.raises(PublishError, match="02-lesson-2.md is missing .* Convert the document again"):
         relate_again(book.out)
     book.convert()
     relate_again(book.out)
@@ -605,13 +605,13 @@ def test_an_old_folder_is_kept_as_a_version_before_it_is_replaced(legacy):
 
 
 def test_an_old_folder_with_edits_is_not_replaced(legacy):
-    (legacy.out / "01-part-1.md").write_text("my own words")
+    (legacy.out / "01-lesson-1.md").write_text("my own words")
     before = legacy.plain()
     with pytest.raises(OutputConflict) as e:
         legacy.convert()
-    assert e.value.paths == {"01-part-1.md": "changed since it was written"} and legacy.plain() == before
+    assert e.value.paths == {"01-lesson-1.md": "changed since it was written"} and legacy.plain() == before
     relate_again(legacy.out)
-    assert (legacy.out / "01-part-1.md").read_text() == "my own words"
+    assert (legacy.out / "01-lesson-1.md").read_text() == "my own words"
     assert_tidy(legacy.out, NOTES)
 
 
@@ -663,8 +663,8 @@ def test_only_files_of_the_version_can_be_opened(book):
     book.convert()
     add_notes(book.out)
     export = publish.resolve_export(book.out)
-    assert export.path("01-part-1.md") and export.path(MANIFEST)
-    for name in (*NOTES, CURRENT, "../current.json", "assets/../01-part-1.md", ".cache/lock", ""):
+    assert export.path("01-lesson-1.md") and export.path(MANIFEST)
+    for name in (*NOTES, CURRENT, "../current.json", "assets/../01-lesson-1.md", ".cache/lock", ""):
         assert export.path(name) is None
 
 

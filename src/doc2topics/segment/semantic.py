@@ -1,13 +1,15 @@
 """Embedding-driven refinement: split oversized sections, merge undersized ones.
 
 Splitting works on *units* (a paragraph plus any table/formula/picture glued to it), never on
-sentences, so atomic blocks can't be cut. Without an embedder, splits fall back to token balance.
+sentences, so atomic blocks can't be cut. Without an embedder, or where its vectors say nothing, splits
+fall back to token balance. Texts are only embedded where the result decides something.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from dataclasses import replace
 
 import numpy as np
 from langchain_core.embeddings import Embeddings
@@ -18,6 +20,7 @@ from ..ir import Block, Topic
 log = logging.getLogger(__name__)
 
 _FOLLOW_ON = ("where", "with", "here", "and ", "so ", "i.e", "e.g", "thus", "hence")
+_FLAT = 1e-6  # distances that differ by less don't say where the subject changes
 _BOLD_LEAD = re.compile(r"^\*\*(.{3,80}?)\*\*")
 
 
@@ -47,7 +50,7 @@ def _embed(embedder: Embeddings, texts: list[str]) -> np.ndarray:
 def boundary_distances(units: list[list[Block]], embedder: Embeddings | None, window: int = 2) -> np.ndarray:
     """Cosine distance across each boundary, comparing `window` units on either side."""
     n = len(units)
-    if embedder is None or n < 2:
+    if embedder is None or n < 3:  # a single boundary leaves nothing to compare
         return np.zeros(max(n - 1, 0))
     vecs = _embed(embedder, [" ".join(b.plain for b in u) for u in units])
     dists = np.empty(n - 1)
@@ -58,27 +61,37 @@ def boundary_distances(units: list[list[Block]], embedder: Embeddings | None, wi
     return dists
 
 
+def _shifts(dists: np.ndarray, prefix: np.ndarray, percentile: float) -> list[int]:
+    """Boundaries where the subject changes, strongest first: peaks above the median that reach the percentile.
+    Neighbouring boundaries with the same distance count once, as the one nearest the middle of the section."""
+    threshold, median = np.percentile(dists, percentile) - _FLAT, np.median(dists)
+    peaks = []
+    start = 0
+    while start < len(dists):
+        end = start
+        while end + 1 < len(dists) and abs(dists[end + 1] - dists[start]) < _FLAT:
+            end += 1
+        around = [dists[i] for i in (start - 1, end + 1) if 0 <= i < len(dists)]
+        if dists[start] > max([median, *around]) and dists[start] >= threshold:
+            peaks.append(min(range(start, end + 1), key=lambda i: abs(prefix[i + 1] - prefix[-1] / 2)))
+        start = end + 1
+    return sorted(peaks, key=lambda i: -round(dists[i] / _FLAT))  # stable: equal ones stay in reading order
+
+
 def partition(sizes: list[int], dists: np.ndarray, cfg: ChunkingConfig, semantic: bool) -> list[tuple[int, int]]:
     """Return [lo, hi) unit ranges with every range <= max_tokens where possible."""
     n = len(sizes)
     prefix = np.concatenate([[0], np.cumsum(sizes)])
+    flat = not semantic or n < 3 or float(np.ptp(dists)) < _FLAT
 
-    def seg_sizes(cuts: list[int]) -> list[int]:
-        edges = [0, *[c + 1 for c in sorted(cuts)], n]
-        return [int(prefix[b] - prefix[a]) for a, b in zip(edges, edges[1:])]
+    # 1) cut at strong topic shifts that keep every piece >= min_tokens
+    edges = [0, n]
+    for i in [] if flat else _shifts(dists, prefix, cfg.breakpoint_percentile):
+        with_cut = sorted([*edges, i + 1])
+        if min(prefix[b] - prefix[a] for a, b in zip(with_cut, with_cut[1:])) >= cfg.min_tokens:
+            edges = with_cut
 
-    # 1) cut at strong topic shifts (top percentile) that keep every piece >= min_tokens
-    cuts: list[int] = []
-    if semantic and n > 1:
-        threshold = np.percentile(dists, cfg.breakpoint_percentile)
-        for i in np.argsort(-dists):
-            if dists[i] < threshold:
-                break
-            if min(seg_sizes([*cuts, int(i)])) >= cfg.min_tokens:
-                cuts.append(int(i))
-    edges = [0, *[c + 1 for c in sorted(cuts)], n]
-
-    # 2) bisect anything still too large at its best boundary
+    # 2) bisect anything still too large at its best boundary; the first of equal ones
     def bisect(lo: int, hi: int) -> list[tuple[int, int]]:
         total = prefix[hi] - prefix[lo]
         if total <= cfg.max_tokens or hi - lo == 1:
@@ -86,17 +99,13 @@ def partition(sizes: list[int], dists: np.ndarray, cfg: ChunkingConfig, semantic
 
         def score(i: int) -> tuple[bool, float]:
             left = prefix[i + 1] - prefix[lo]
-            right = total - left
-            ok = min(left, right) >= cfg.min_tokens
-            return ok, float(dists[i]) + 0.5 * min(left, right) / total
+            smaller = min(left, total - left)
+            return bool(smaller >= cfg.min_tokens), round(0.5 * smaller / total + (0 if flat else dists[i]), 6)
 
         best = max(range(lo, hi - 1), key=score)
         return bisect(lo, best + 1) + bisect(best + 1, hi)
 
-    out: list[tuple[int, int]] = []
-    for a, b in zip(edges, edges[1:]):
-        out.extend(bisect(a, b))
-    return out
+    return [r for a, b in zip(edges, edges[1:]) for r in bisect(a, b)]
 
 
 def _piece_title(blocks: list[Block], open_headings: list[Block]) -> tuple[str, list[str]] | None:
@@ -138,53 +147,87 @@ def split_oversized(topic: Topic, embedder: Embeddings | None, cfg: ChunkingConf
         if sub:  # a sub-heading of the section: keep the section and all headings between in the breadcrumb
             title, above = sub
             above = above[1:] if above and above[0] == topic.title else above
-            pieces.append(Topic(title=title, path=[*topic.path, topic.title, *above], blocks=blocks))
+            pieces.append(replace(topic, title=title, path=[*topic.path, topic.title, *above], blocks=blocks))
         else:
             title = topic.title if k == 1 else f"{topic.title} (part {k})"
-            pieces.append(Topic(title=title, path=list(topic.path), blocks=blocks))
+            pieces.append(replace(topic, title=title, path=list(topic.path), blocks=blocks))
     for p in pieces:
         if p.tokens > cfg.max_tokens:
             log.warning("Topic %r stays at %d tokens (atomic content exceeds max_tokens)", p.title, p.tokens)
     return pieces
 
 
-def merge_undersized(topics: list[Topic], embedder: Embeddings | None, cfg: ChunkingConfig) -> list[Topic]:
-    """Fold topics below min_tokens into the most similar neighbour that still fits."""
-    topics = list(topics)
-    vecs = list(_embed(embedder, [t.plain for t in topics])) if embedder and topics else None
+def _is_bare(topic: Topic) -> bool:
+    return all(b.kind == "heading" for b in topic.blocks)
 
-    def sim(i: int, j: int) -> float:
-        return float(vecs[i] @ vecs[j]) if vecs is not None else 0.0
+
+def _may_join(earlier: Topic, later: Topic) -> bool:
+    """Whether two neighbours may become one topic at all, whatever their sizes and subjects."""
+    same_chapter = None in (earlier.chapter, later.chapter) or earlier.chapter == later.chapter
+    if _is_bare(earlier):  # a heading without text belongs to the first section below it, and to nothing else
+        # a guessed level can't tell that section from a sibling, but a heading has to introduce something
+        introduces = earlier.blocks[-1].guessed and later.path == earlier.path and same_chapter and not later.blocks[0].pinned
+        return introduces or later.path[: len(earlier.path) + 1] == [*earlier.path, earlier.title]
+    if _is_bare(later) or later.blocks[0].pinned:  # text must not be filed under a bookmark that comes after it
+        return False
+    return same_chapter
+
+
+def merge_undersized(topics: list[Topic], embedder: Embeddings | None, cfg: ChunkingConfig) -> list[Topic]:
+    """Fold topics below min_tokens into a neighbour that still fits: one with the same parent, else a similar one.
+
+    Chapters and bookmarks are never crossed; a topic without a neighbour it may join stays small.
+    """
+    topics = list(topics)
+    made_of = [[t] for t in topics]  # the topics each one was joined from
+    known: dict[str, np.ndarray] = {}  # text -> unit vector
+
+    def options(i: int) -> tuple[list[int], bool]:
+        """The neighbours topic i may join, and whether they have the same parent. Those count before any other."""
+        near = [
+            j for j in (i - 1, i + 1)
+            if 0 <= j < len(topics) and topics[i].tokens + topics[j].tokens <= cfg.max_tokens and _may_join(*(topics[k] for k in sorted((i, j))))
+        ]  # fmt: skip
+        related = [j for j in near if topics[j].path == topics[i].path or _is_bare(topics[min(i, j)])]
+        return related or near, bool(related)
+
+    def by_subject(found: list[int], related: bool) -> bool:
+        """Whether it takes their subjects to decide which neighbour it is, or if it is any."""
+        return embedder is not None and len(found) > (1 if related else 0)
+
+    def embed(members: list[int]) -> None:
+        texts = dict.fromkeys(t.plain for k in members for t in made_of[k])
+        if missing := [text for text in texts if text not in known]:
+            known.update(zip(missing, _embed(embedder, missing)))
+
+    def vector(k: int) -> np.ndarray:
+        """Of everything a topic is made of, by size; so it doesn't matter in which order it was joined."""
+        total = sum(t.tokens * known[t.plain] for t in made_of[k])
+        return total / (np.linalg.norm(total) or 1)
+
+    def choose(i: int) -> int | None:
+        found, related = options(i)
+        if by_subject(found, related):
+            embed([i, *found])
+            score = {j: round(float(vector(i) @ vector(j)), 6) for j in found}
+            found = [j for j in found if related or score[j] >= cfg.merge_similarity]
+            return max(found, key=lambda j: (score[j], j), default=None)
+        return max(found, default=None)
+
+    needed = set()
+    for i, t in enumerate(topics):
+        if t.tokens < cfg.min_tokens and by_subject(*(found := options(i))):
+            needed |= {i, *found[0]}
+    embed(sorted(needed))  # all in one request; topics joined below seldom ask for more
 
     i = 0
     while i < len(topics):
-        t = topics[i]
-        if t.tokens >= cfg.min_tokens or len(topics) == 1:
+        if topics[i].tokens >= cfg.min_tokens or (j := choose(i)) is None:
             i += 1
             continue
-        heading_only = all(b.kind == "heading" for b in t.blocks)
-        options = []
-        for j in (i - 1, i + 1):
-            if not 0 <= j < len(topics) or t.tokens + topics[j].tokens > cfg.max_tokens:
-                continue
-            same_parent = topics[j].path == t.path
-            earlier, later = (topics[j], t) if j < i else (t, topics[j])
-            if not same_parent and later.blocks[0].pinned and any(b.kind != "heading" for b in earlier.blocks):
-                continue  # the end of one chapter must not be filed under the next
-            s = sim(i, j)
-            if same_parent or s >= cfg.merge_similarity or heading_only or vecs is None:
-                # a bare heading belongs with what follows it
-                options.append((heading_only and j == i + 1, same_parent, s, j))
-        if not options:
-            i += 1
-            continue
-        j = max(options)[-1]
         a, b = sorted((i, j))
-        keep = topics[b] if j > i else topics[a]  # absorbing topic keeps its title and path
-        merged = Topic(title=keep.title, path=keep.path, blocks=topics[a].blocks + topics[b].blocks)
-        topics[a : b + 1] = [merged]
-        if vecs is not None:
-            combined = vecs[a] + vecs[b]
-            vecs[a : b + 1] = [combined / (np.linalg.norm(combined) or 1)]
+        # the absorbing topic keeps its title and path
+        topics[a : b + 1] = [replace(topics[j], blocks=topics[a].blocks + topics[b].blocks)]
+        made_of[a : b + 1] = [made_of[a] + made_of[b]]
         i = max(a - 1, 0)  # the merged topic may still be small, or now absorb a neighbour
     return topics

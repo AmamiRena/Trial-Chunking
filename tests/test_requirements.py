@@ -187,10 +187,12 @@ def test_stored_answers_do_not_need_their_provider(fake_embedder, source, tmp_pa
     cfg = Config.load(None, embeddings={"provider": "local"}, relate={"similar_min_topics": 3})
     with monkeypatch.context() as m:
         m.setattr(requirements_check, "installed", lambda module: True)
-        m.setattr("doc2topics.pipeline.make_embeddings", lambda _: fake_embedder)
+        m.setattr("doc2topics.segment.embeddings.make_embeddings", lambda _: fake_embedder)
         first = convert(source, tmp_path / "out", cfg)
     monkeypatch.setattr(requirements_check, "installed", lambda module: False)
     assert convert(source, tmp_path / "out", cfg)["topics"] == first["topics"]
-    cfg.chunking.max_tokens = 210
+    cfg.chunking.max_tokens = 210  # stored, too: no section is that long, so there is nothing new to compare
+    assert convert(source, tmp_path / "out", cfg)["topics"] == first["topics"]
+    cfg.chunking.max_tokens, cfg.chunking.min_tokens = 60, 20
     with pytest.raises(RequirementError, match=r"pip install 'doc2topics\[local\]'"):
         convert(source, tmp_path / "out", cfg)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 from langchain_core.embeddings import Embeddings
 
 from ..config import EmbeddingsConfig, openrouter_client_kwargs
@@ -32,3 +33,26 @@ def make_embeddings(cfg: EmbeddingsConfig) -> Embeddings | None:
 
         return VoyageAIEmbeddings(model=cfg.model_name)
     raise ValueError(f"Unknown embeddings provider: {cfg.provider}")
+
+
+class LazyEmbeddings(Embeddings):
+    """The configured provider, built when a text has to be embedded that wasn't yet: many documents need none."""
+
+    def __init__(self, cfg: EmbeddingsConfig):
+        self._cfg = cfg
+        self._provider: Embeddings | None = None
+        self._known: dict[str, np.ndarray] = {}
+
+    def embed_documents(self, texts: list[str]) -> list[np.ndarray]:
+        if missing := [t for t in dict.fromkeys(texts) if t not in self._known]:
+            self._provider = self._provider or make_embeddings(self._cfg)
+            vectors = np.asarray(self._provider.embed_documents(missing), dtype=np.float32)
+            self._known.update(zip(missing, vectors, strict=True))
+        return [self._known[t] for t in texts]
+
+    def embed_query(self, text: str) -> np.ndarray:
+        return self.embed_documents([text])[0]
+
+
+def lazy_embeddings(cfg: EmbeddingsConfig) -> LazyEmbeddings | None:
+    return None if cfg.provider == "none" else LazyEmbeddings(cfg)
