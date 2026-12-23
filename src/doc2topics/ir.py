@@ -42,6 +42,18 @@ def count_tokens(text: str) -> int:
     return len(enc.encode(text, disallowed_special=()))
 
 
+@dataclass(frozen=True)
+class Answer:
+    """What a model was asked about the picture of a block, and what it said."""
+
+    question: str  # "formula/1" or "caption/1": what it was asked, and which version of the prompt
+    provider: str
+    model: str
+    image_sha256: str  # of the pixels it was shown
+    text: str | None = None  # word for word; None = there is no answer yet
+    problem: str = ""  # why this text isn't used, see quality.py
+
+
 @dataclass
 class Block:
     """One renderable unit: heading, paragraph, list, table, formula, picture or code."""
@@ -60,8 +72,9 @@ class Block:
     pinned: bool = False  # heading from the PDF's bookmarks: its level is certain
     bookmark: int | None = None  # and the page to which that bookmark leads
     guessed: bool = False  # heading whose level was worked out from numbers or font sizes, as the source gave none
-    suspect: bool = False  # formula that looks garbled; repair_formulas re-transcribes it from `image`
+    suspect: bool = False  # formula that looked garbled when it was read; repair_formulas re-transcribes it from `image`
     warning: str = ""  # see WARNINGS
+    answer: Answer | None = None  # to the question for a transcription or a description; quality.review() judges it
     source: Source | None = None  # the block as it was found; made from the values given here if a reader has no other
     tokens: int = 0
 
@@ -77,7 +90,7 @@ class Block:
     @property
     def pages(self) -> list[int]:
         """Every page it stands on. ``page`` alone tells it if nothing is known about the places."""
-        return [loc.page for loc in self.source.locations if loc.page] or [self.page] * bool(self.page)
+        return list(dict.fromkeys(loc.page for loc in self.source.locations if loc.page)) or [self.page] * bool(self.page)
 
     def go_on(self, text: str, source: Source) -> None:
         """The paragraph goes on in another place, say, on the next page. A word that was divided there is one word again."""
@@ -100,7 +113,7 @@ class Block:
         self.caption = _SPACES.sub(" ", self.caption).strip()
         if self.kind == "picture":
             self.md = render_picture(self)
-        elif self.kind == "table" and "|" in self.md and not self.md.lstrip().startswith("<"):
+        elif self.kind == "table" and all("|" in line for line in self.md.splitlines()) and not self.md.startswith("<"):
             self.md = compact_pipe_table(self.md)
         self.tokens = count_tokens(self.md)
 

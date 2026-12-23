@@ -12,7 +12,9 @@ One record per line for every block, in reading order:
     locations         where in the source: page, and box on it; or lines of a text. null = not known. If there are several,
                       ``source`` says which bytes of ``original`` are there, and ``hyphen_removed`` that ``text`` goes on
                       without the hyphen at their end
-    quality           {"status": "unflagged"}, or "needs_review", with a ``reason`` from ir.WARNINGS if a reader saw one
+    quality           ``status`` and, if there is one, ``reason``: see quality.py
+    answer            if a model was asked about it: which one, about which picture, and its ``text`` word for word. null = it
+                      didn't answer. ``problem``: why the text isn't used
     spans             where it is shown: bytes ``start`` up to ``end`` of ``file``. They are exactly the UTF-8 text of the
                       field ``part``. ``source``: which bytes of ``original`` that stands for; null for other fields
 
@@ -24,14 +26,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import Counter
 from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
 
 from ..evidence import EDITED, LEGACY, Location, Source, align, digest, identify
 from ..ingest.markdown import topic_blocks
-from ..ir import Block, Topic
+from ..ir import WARNINGS, Answer, Block, Topic
+from ..quality import review
 from .markdown import Span, base_level, pieces
 
 BLOCKS_FILE = "blocks.jsonl"
@@ -62,6 +64,7 @@ def _record(b: Block) -> dict:
     s = b.source
     text = next(text for text, part in pieces(b, 1) if part == "text")
     optional = {"caption": b.caption, "asset": b.asset, "description": b.description, "picture_sha256": s.picture}
+    status, reason = review(b)
     return {
         "schema_version": BLOCKS_SCHEMA,
         "block_id": s.id,
@@ -74,18 +77,9 @@ def _record(b: Block) -> dict:
         "origin": s.origin,
         **({"bookmark_page": b.bookmark} if b.bookmark else {}),
         "locations": [loc.as_dict() for loc in s.locations] or None,
-        "quality": {"status": "needs_review" if b.suspect or b.warning else "unflagged", **({"reason": b.warning} if b.warning else {})},
+        "quality": {"status": status, **({"reason": reason} if reason else {})},
+        **({"answer": {k: v for k, v in vars(b.answer).items() if v or k == "text"}} if b.answer else {}),
         "spans": [],
-    }
-
-
-def summary(blocks: list[Block]) -> dict:
-    """For the manifest: how much of the document can be traced back, and what somebody should look at."""
-    return {
-        "blocks": len(blocks),
-        "origins": dict(sorted(Counter(b.source.origin for b in blocks).items())),
-        "without_location": sum(not b.source.locations for b in blocks),
-        "needs_review": [b.source.id for b in blocks if b.suspect or b.warning],
     }
 
 
@@ -132,9 +126,11 @@ def _block(r: dict) -> Block:
     locations = tuple(map(Location.from_dict, r["locations"] or ()))
     source = Source(r["original_kind"], r["original"], r.get("caption", ""), r.get("picture_sha256", ""), locations, r["origin"], r["block_id"])
     values = {name: r[name] for name in ("level", "asset", "caption", "description") if name in r}
-    page, warning = next((loc.page for loc in locations if loc.page), None), r["quality"].get("reason", "")
-    suspect = r["quality"]["status"] == "needs_review" and not warning
-    values |= {"page": page, "suspect": suspect, "warning": warning, "bookmark": r.get("bookmark_page")}
+    values |= {"page": next((loc.page for loc in locations if loc.page), None), "bookmark": r.get("bookmark_page")}
+    reason, answer = r["quality"].get("reason", ""), r.get("answer")
+    values["warning"] = reason if reason in WARNINGS else ""
+    values["suspect"] = reason == "garbled_formula" or bool(answer) and r["kind"] != "picture"
+    values["answer"] = Answer(**answer) if answer else None
     block = Block(r["kind"], r["text"], source=source, **values)
     if block.kind != "picture":
         block.md = r["text"]  # exactly, whatever Block tidies on creation

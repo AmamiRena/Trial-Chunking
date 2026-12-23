@@ -126,6 +126,7 @@ class Document:
 
     def summary(self) -> dict:
         m = self.manifest
+        quality = (m or {}).get("quality") or {}
         source_name = (m or {}).get("source") or self.run.get("source") or ""
         return {
             "name": self.name,
@@ -137,6 +138,8 @@ class Document:
             "created": m.get("created") if m else None,
             "has_source": self.source is not None,
             "has_map": bool(self.export and self.export.path(GRAPH)),
+            "quality": quality.get("status"),  # see quality.py. None = not known: from before it was recorded
+            "messages": quality.get("messages", []),
             "last_overrides": self.last_overrides,
         }
 

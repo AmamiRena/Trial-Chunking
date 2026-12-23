@@ -89,7 +89,8 @@ async function libraryPage(root, id) {
       h("thead", {}, h("tr", {}, h("th", {}, "Document"), h("th", { class: "n" }, "Topics"), h("th", { class: "n" }, "Tokens"), h("th", {}, "Converted"))),
       h("tbody", {}, data.documents.map((d) => h("tr", {},
         h("td", {}, h("a", { class: "doc-title", href: docHash(d.name) }, d.title),
-          h("span", { class: "muted" }, d.source), d.job && jobStatus(d.job)),
+          h("span", { class: "muted" }, d.source), d.job && jobStatus(d.job),
+          d.quality === "preview" && h("div", { class: "job failed" }, d.messages[0])),
         h("td", { class: "n" }, d.converted ? num(d.topics) : "–"),
         h("td", { class: "n" }, d.converted ? num(d.tokens) : "–"),
         h("td", {}, d.converted ? date(d.created) : isActive(d.job) ? "In progress" : "Not converted")))))
@@ -201,6 +202,7 @@ async function documentPage(root, id, name, tab, file) {
       doc.converted && h("a", { class: "button", href: `/api${docPath(name)}/download` }, "Download"),
       h("button", { onclick: remove, disabled: busy }, "Delete")),
     status,
+    doc.messages.length > 0 && h("div", { class: `notice${doc.quality === "preview" ? " error" : ""}` }, doc.messages.map((m) => h("p", {}, m))),
     h("nav", { class: "tabs", "aria-label": "Document views" }, doc.converted && [tabLink("read", "Topics"), tabLink("map", "Map")], tabLink("stages", "Stages"))));
 
   if (tab === "stages") return root.append(await stagesView(name, busy));

@@ -9,6 +9,10 @@ class PageRangeError(ValueError):
     """The requested pages don't exist; the message is meant for the user."""
 
 
+class ReadingError(RuntimeError):
+    """Not a single page could be read; the message is meant for the user."""
+
+
 def page_numbers(src: Path, page_range: tuple[int, int] | None) -> list[int]:
     """The requested pages (1-based) that the document has."""
     import pypdfium2 as pdfium  # ships with docling

@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from .config import Config, explain_errors
 from .evidence import match_blocks
 from .ingest.ocr import OcrError
-from .ingest.pages import PageRangeError
+from .ingest.pages import PageRangeError, ReadingError
 from .publish import PublishError, resolve_export
 from .render.markdown import slugify
 from .requirements_check import RequirementError
@@ -42,7 +42,7 @@ def _errors_as_message():
     except RequirementError as e:
         keys = "Set the key in this terminal, or choose" if any(m.kind == "key" for m in e.missing) else "Or choose"
         raise _fail(f"{e}. {keys} another provider, e.g. --embeddings none.") from None
-    except (OcrError, PageRangeError, PublishError) as e:
+    except (OcrError, PageRangeError, ReadingError, PublishError) as e:
         raise _fail(str(e)) from None
 
 
@@ -125,6 +125,8 @@ def convert(
         f"{len(sizes)} topics, {manifest['total_tokens']} tokens "
         f"(min {min(sizes, default=0)}, max {max(sizes, default=0)}) -> {out / '00_index.md'}"
     )
+    for message in manifest["quality"]["messages"]:
+        typer.echo(f"- {message}")
 
 
 @app.command()

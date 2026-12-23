@@ -4,12 +4,24 @@ import json
 import logging
 import threading
 import time
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields
 from types import SimpleNamespace
 
 import pypdfium2 as pdfium
 import pytest
-from docling_core.types.doc import BoundingBox, CoordOrigin, DocItemLabel, DoclingDocument, ProvenanceItem, Size
+from docling_core.types.doc import (
+    BoundingBox,
+    CoordOrigin,
+    DocItemLabel,
+    DoclingDocument,
+    ImageRef,
+    ProvenanceItem,
+    Size,
+    TableCell,
+    TableData,
+)
 from PIL import Image
 from typer.testing import CliRunner
 
@@ -17,13 +29,14 @@ from doc2topics import ir
 from doc2topics.bounded import run_bounded
 from doc2topics.cli import app
 from doc2topics.config import Config
-from doc2topics.enrich import captions
+from doc2topics.enrich import captions, formulas
 from doc2topics.evidence import Location, Source, identify
 from doc2topics.ingest import docling_io, ocr
 from doc2topics.ingest.assets import AssetWriter
-from doc2topics.ir import Block, Topic
-from doc2topics.pipeline import convert
-from doc2topics.publish import OutputConflict, resolve_export
+from doc2topics.ingest.pages import ReadingError
+from doc2topics.ir import Answer, Block, Topic
+from doc2topics.pipeline import convert, relate_again
+from doc2topics.publish import OutputConflict, PreviewKept, resolve_export
 from doc2topics.stages import Outcome, StageStore, load_blocks, load_topics, save_blocks, save_topics
 
 
@@ -344,7 +357,7 @@ def test_every_field_survives_storage(tmp_path):
     (tmp_path / "assets/fig-0001.png").touch()
     place = filled(Location, box=(1.0, 2.0, 3.5, 4.0), lines=(3, 9))
     source = filled(Source, locations=(place, Location(7), Location(artifact="a.md", lines=(1, 1))))
-    block = filled(Block, kind="text", image=tmp_path / "assets/fig-0001.png", source=source)
+    block = filled(Block, kind="text", image=tmp_path / "assets/fig-0001.png", source=source, answer=filled(Answer))
     save_blocks(tmp_path, [block], None)
     assert load_blocks(tmp_path) == ([block], None)
     topic = filled(Topic, blocks=[block])
@@ -422,19 +435,22 @@ class FakeDocling:
 
     def __init__(self):
         self.ranges, self.fail_at, self.unreadable = [], None, set()
+        self.empty, self.messages = set(), ["bad page"]
 
-    def convert(self, src, page_range):
+    def convert(self, src, page_range, raises_on_error):
         first, last = page_range
         self.ranges.append(page_range)
         if self.fail_at is not None and first >= self.fail_at:
             raise MemoryError("out of memory")
         doc = DoclingDocument(name="x")
         for n in range(first, last + 1):
+            if n in self.empty:
+                continue
             doc.add_page(page_no=n, size=Size(width=200, height=300))
             text = {4: "The price of the", 5: "bond falls."}.get(n, f"Page {n}.")
             doc.add_text(DocItemLabel.TEXT, text, prov=ProvenanceItem(page_no=n, bbox=BoundingBox(l=0, t=9, r=9, b=0), charspan=(0, len(text))))
-        errors = [type("E", (), {"error_message": "bad page"})] if self.unreadable & set(range(first, last + 1)) else []
-        return type("Result", (), {"document": doc, "errors": errors})()
+        bad = self.unreadable & set(range(first, last + 1))
+        return SimpleNamespace(document=doc, errors=[SimpleNamespace(error_message=m) for m in self.messages if bad])
 
 
 @pytest.fixture
@@ -465,7 +481,7 @@ class DoclingWithoutModels:
     def __init__(self, pages):
         self.pages = pages
 
-    def convert(self, src, page_range):
+    def convert(self, src, page_range, raises_on_error):
         order = pytest.importorskip("docling.models.stages.reading_order.readingorder_model")  # elsewhere in other versions
         from docling.datamodel.base_models import Cluster, FigureElement, TextElement
 
@@ -500,20 +516,29 @@ def test_the_size_of_the_batches_does_not_show(monkeypatch, tmp_path, case):
     fake = DoclingWithoutModels(dict(enumerate(pages, 5)))
     monkeypatch.setattr(docling_io, "make_converter", lambda cfg: fake)
     src, results = make_pdf(tmp_path / "a.pdf", 8), []
-    for size in (16, 1, 2):
+    pdf = Config.load(None, pdf={"page_range": (5, 4 + max(len(pages), 3))}).pdf
+    for size in (16, 1):
         cache = tmp_path / f"docling-{size}.json"
         for _ in ("read", "stored"):
-            results.append(docling_io.docling_to_blocks(docling_io.convert_cached(src, Config().pdf, cache, size), AssetWriter(tmp_path)))
+            results.append(docling_io.docling_to_blocks(docling_io.convert_cached(src, pdf, cache, size), AssetWriter(tmp_path)))
             identify(results[-1], "0" * 64)
     assert [(b.md, b.pages) for b in results[0] if b.md != f"Page {b.page}."] == expected
     assert all(r == results[0] for r in results[1:])
 
-    whole = results[0][4].source  # and what was there before is still known
+    whole = results[0][0].source  # and what was there before is still known
     assert whole.text == "\n".join(text for page in pages for label, text in page if label == "text")[: len(whole.text)]
     if len(expected[0][1]) > 1:
         data, words = whole.text.encode(), [text for page in pages for label, text in page if label == "text"]
         assert [data[slice(*loc.part)].decode() for loc in whole.locations] == words and all(loc.box for loc in whole.locations)
     assert [loc.hyphen for loc in whole.locations][:1] == [case in ("word", "soft hyphen")]
+
+
+def test_the_caption_of_a_docling_table_is_shown_once(tmp_path):
+    doc = DoclingDocument(name="x")
+    cells = [TableCell(text=t, start_row_offset_idx=r, end_row_offset_idx=r + 1, start_col_offset_idx=0, end_col_offset_idx=1) for r, t in enumerate(["Rate", "a|b"])]
+    doc.add_table(TableData(num_rows=2, num_cols=1, table_cells=cells), caption=doc.add_text(DocItemLabel.CAPTION, "Table 1: Yields"))
+    (table,) = docling_io.docling_to_blocks(doc, AssetWriter(tmp_path))
+    assert (table.md, table.caption) == ("| Rate |\n| --- |\n| a&#124;b |", "Table 1: Yields")  # docling's way to write a |
 
 
 def test_joined_results_of_earlier_versions_are_put_right(docling, tmp_path):
@@ -552,6 +577,212 @@ def test_pages_docling_could_not_read_are_tried_again(docling, tmp_path):
     docling.unreadable, docling.ranges = set(), []
     docling_io.convert_cached(src, pdf, cache, 2)
     assert docling.ranges == [(3, 4)] and cache.exists()
+
+
+# -- a conversion where something is missing
+
+
+class Course:
+    """A PDF of six pages read by docling, two at a time. Page 2 has a picture, page 3 a formula that comes out garbled.
+
+    `broken`: pages on which docling fails. `ranges`: what it was asked to read. `answers`: of the models, by feature."""
+
+    titles = ["Bonds", "Rates", "Loans", "Swaps", "Stocks", "Funds"]  # one on each page
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.src, self.out = make_pdf(tmp_path / "course.pdf", 6), tmp_path / "library" / "course"
+        self.broken, self.ranges, self.asked, self.answers = set(), [], [], {}
+        monkeypatch.setattr(docling_io, "make_converter", lambda cfg: SimpleNamespace(convert=self.read))
+        monkeypatch.setattr(captions, "make_captioner", lambda cfg: SimpleNamespace(describe=lambda image: self.answer("picture")))
+        monkeypatch.setattr(formulas, "make_transcriber", lambda *a: SimpleNamespace(describe=lambda image: self.answer("formula")))
+
+    def answer(self, what):
+        self.asked.append(what)
+        if isinstance(self.answers[what], Exception):
+            raise self.answers[what]
+        return self.answers[what]
+
+    def read(self, src, page_range, raises_on_error):
+        assert not raises_on_error
+        self.ranges.append(page_range)
+        doc, errors = DoclingDocument(name="x"), []
+        for n in range(page_range[0], page_range[1] + 1):
+            if n in self.broken:
+                errors.append(SimpleNamespace(error_message=f"Page {n}: cannot read {src.resolve()}"))
+                continue
+            doc.add_page(page_no=n, size=Size(width=200, height=300))
+            box = BoundingBox(l=20, t=20, r=180, b=40, coord_origin=CoordOrigin.TOPLEFT)
+            place = ProvenanceItem(page_no=n, bbox=box, charspan=(0, 1))
+            doc.add_heading(self.titles[n - 1], prov=place)
+            doc.add_text(DocItemLabel.TEXT, f"{self.titles[n - 1]} are explained here, " + "with an example of their price and yield. " * 5, prov=place)
+            if n == 2:
+                doc.add_picture(image=ImageRef.from_pil(Image.new("RGB", (80, 60), (n, 0, 0)), dpi=72), prov=place)
+            if n == 3:
+                doc.add_text(DocItemLabel.FORMULA, r"L T V = \frac { \L L o a n \ A m o u n t } { V }", orig="LTV = Loan Amount V", prov=place)
+        return SimpleNamespace(document=doc, errors=errors)
+
+    def config(self, **pdf):
+        return Config.load(
+            None, embeddings={"provider": "none"}, vlm={"provider": "openai"}, resources={"batch_pages": 2},
+            chunking={"max_tokens": 120, "min_tokens": 20}, pdf={"formula_repair": "openai", **pdf},
+        )  # fmt: skip
+
+    def convert(self, **pdf):
+        self.ranges.clear(), self.asked.clear()
+        return convert(self.src, self.out, self.config(**pdf))
+
+    def status(self):
+        steps = json.loads((self.out / ".cache/stages/last_run.json").read_text())["stages"]
+        return {s["stage"]: s["status"] for s in steps}
+
+    def topics(self):
+        return [t["title"] for t in resolve_export(self.out).manifest["topics"]]
+
+
+@pytest.fixture
+def course(tmp_path, monkeypatch, available):
+    return Course(tmp_path, monkeypatch)
+
+
+def test_a_retry_only_does_what_is_missing_and_replaces_the_preview(course):
+    course.broken, course.answers = {5, 6}, {"picture": RuntimeError("try later"), "formula": "NONE"}
+    first = course.convert()
+    quality, records = first["quality"], resolve_export(course.out).blocks()
+    assert course.ranges == [(1, 2), (3, 4), (5, 6)] and sorted(course.asked) == ["formula", "picture"]
+    assert quality["status"] == "preview" and quality["pages"] == {"requested": [[1, 6]], "unread": [[5, 6]]}
+    assert [records[i]["kind"] for i in quality["pending"]] == ["picture"]
+    ((rejected,),) = [quality["rejected"]]
+    assert records[rejected]["text"] == r"$$\nL T V = \frac { \L L o a n \ A m o u n t } { V }\n$$".replace(r"\n", "\n")
+    assert records[rejected]["quality"] == {"status": "rejected", "reason": "no_formula"}
+    assert course.topics() == course.titles[:4]
+    status = course.status()
+    assert (status["read"], status["formulas"], status["captions"]) == ("incomplete", "done", "incomplete")
+    assert "pages 5-6 could not be read" in (course.out / "00_index.md").read_text()
+
+    relate_again(course.out, Config())  # knows nothing about pages, but doesn't forget them either
+    assert resolve_export(course.out).manifest["quality"] == quality
+
+    course.broken, course.answers["picture"] = set(), "A yield curve."
+    second = course.convert()
+    assert course.ranges == [(5, 6)] and course.asked == ["picture"]
+    assert second["quality"]["status"] == "warnings" and second["quality"]["pages"]["unread"] == []
+    assert (second["quality"]["pending"], second["quality"]["rejected"]) == ([], [rejected])
+    assert course.topics() == course.titles and set(course.status().values()) == {"done"}
+
+    course.convert()
+    assert course.ranges == course.asked == []
+
+
+def test_a_complete_version_stays_when_pages_fail_later(course):
+    course.answers = {"picture": "A yield curve.", "formula": "x = 1"}
+    complete = course.convert()
+    before = {p: p.read_bytes() for p in course.out.glob("*") if p.is_file()}
+    course.broken = {4}
+    with pytest.raises(PreviewKept, match="Page 4 could not be read completely.*the version you have stays"):
+        course.convert(table_mode="fast")  # has to read it again
+    assert course.ranges == [(1, 2), (3, 4), (5, 6)] and course.asked == []
+    assert {p: p.read_bytes() for p in course.out.glob("*") if p.is_file()} == before
+    assert resolve_export(course.out).manifest["export_id"] == complete["export_id"]
+    (preview,) = [p for p in (course.out / ".revisions").iterdir() if p.name != complete["export_id"]]
+    kept = resolve_export(course.out, preview.name).manifest
+    assert kept["quality"]["status"] == "preview" and kept["quality"]["pages"]["unread"] == [[4, 4]] and len(kept["topics"]) == 5
+
+    course.broken = set()
+    again = course.convert(table_mode="fast")
+    assert course.ranges == [(3, 4)] and again["quality"]["status"] == "warnings" and len(again["topics"]) == 6
+    assert resolve_export(course.out).manifest["export_id"] == again["export_id"]
+
+
+def test_a_document_without_a_readable_page_is_an_error(course):
+    course.broken = {1, 2, 3, 4, 5, 6}
+    with pytest.raises(ReadingError, match="could not read any page of course.pdf: Page"):
+        course.convert()
+    assert resolve_export(course.out) is None and course.asked == []
+
+
+def test_command_line_api_and_web_app_say_the_same(course, tmp_path, monkeypatch):
+    testclient = pytest.importorskip("fastapi.testclient")
+    from doc2topics import api
+    from doc2topics.web.routes import Workspace, get_workspace
+
+    course.broken, course.answers = {5, 6}, {"picture": RuntimeError("try later")}
+    settings = tmp_path / "config.yaml"
+    settings.write_text(course.config(formula_repair="none").model_dump_json())
+    command = ["convert", str(course.src), "-o", str(course.out), "-c", str(settings)]
+    run = CliRunner().invoke(app, command)
+    messages = resolve_export(course.out).manifest["quality"]["messages"]
+    assert [m[:42] for m in messages] == ["This is a preview: pages 5-6 could not be ", "1 passage should be checked: a formula may", "A question to a model got no answer. Conve"]
+    assert run.exit_code == 0 and [line for line in run.output.splitlines() if line.startswith("- ")] == [f"- {m}" for m in messages]
+
+    with ThreadPoolExecutor(1) as executor:
+        ws = Workspace(settings, course.out.parent, {".pdf"}, executor)
+        monkeypatch.setitem(api.app.dependency_overrides, get_workspace, lambda: ws)
+        monkeypatch.setattr(api, "JOBS_DIR", tmp_path / "jobs")
+        client = testclient.TestClient(api.app, base_url="http://localhost")
+
+        def document():
+            (doc,) = client.get("/api/documents").json()["documents"]
+            return doc
+
+        upload = {"file": ("course.pdf", course.src.read_bytes())}
+        answer = client.post("/convert", files=upload, data={"config": settings.read_text()}).json()["quality"]
+        shown = document()
+        assert (answer["status"], answer["messages"]) == (shown["quality"], shown["messages"]) == ("preview", messages)
+
+        course.broken, course.answers = set(), {"picture": "A yield curve."}
+        assert CliRunner().invoke(app, command).exit_code == 0
+        complete = document()
+        assert (complete["quality"], len(complete["messages"])) == ("warnings", 1)
+
+        course.broken = {2}
+        run = CliRunner().invoke(app, [*command, "--pages", "1-4"])
+        assert run.exit_code == 1 and "Error: Page 2 could not be read completely, so the version you have stays" in run.output
+        assert client.post("/api/documents/course/convert", files=upload, data={"options": '{"pdf.page_range": [1, 4]}'}).status_code == 202
+    after = document()
+    assert after["job"]["status"] == "failed" and f"Error: {after['job']['error']}" in run.output
+    assert (after["quality"], after["messages"], after["topics"]) == (complete["quality"], complete["messages"], complete["topics"])
+
+
+def test_an_export_has_no_paths_keys_or_page_crops(course, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    course.broken = {6}
+    course.answers = {"picture": RuntimeError(f"401 for sk-secret in {tmp_path}"), "formula": r"\frac{L}{V}"}
+    course.convert()
+    archive = tmp_path / "course.zip"
+    resolve_export(course.out).write_zip(archive)
+    with zipfile.ZipFile(archive) as z:
+        content = {name: z.read(name) for name in z.namelist()}
+    assert list((course.out / ".cache").rglob("crop-*.png")) and any(b"sk-secret" in p.read_bytes() for p in course.out.rglob("log.txt"))
+    assert not [name for name in content if "crop" in name or "log" in name or ".cache" in name or name.startswith((".", "/"))]
+    everything = b"".join(content.values())
+    assert b"sk-secret" not in everything and str(tmp_path).encode() not in everything and b"cannot read" not in everything
+    records = [json.loads(line) for name, data in content.items() if name.endswith("blocks.jsonl") for line in data.splitlines()]
+    (formula,) = [r for r in records if r["quality"]["status"] == "model_repaired"]
+    assert formula["text"] == "$$\n\\frac{L}{V}\n$$" and formula["original"] == "LTV = Loan Amount V"
+    assert formula["answer"] == {"question": "formula/1", "provider": "openai", "model": "gpt-4o-mini",
+                                 "image_sha256": formula["answer"]["image_sha256"], "text": r"\frac{L}{V}"}  # fmt: skip
+
+
+def test_paragraphs_are_not_joined_over_a_page_that_is_missing(docling, tmp_path):
+    """Page 4 ends in the middle of a sentence, which would fit the beginning of page 5."""
+    src, pdf = make_pdf(tmp_path / "a.pdf", 7), Config.load(None).pdf
+    docling.empty = {5}
+    found = texts(docling_io.convert_cached(src, pdf, tmp_path / "docling-x.json", 1), tmp_path)
+    assert (4, "The price of the") in found and (6, "Page 6.") in found and len(found) == 6
+    assert docling_io.unread_pages(tmp_path / "docling-x.json") == [[5, 5]]
+
+
+@pytest.mark.parametrize("messages, unread", [
+    (["Page 3 failed to parse."], [[3, 3]]),
+    (["Page 3: no memory", "Page 4: no memory"], [[3, 4]]),
+    (["Unknown page: pipeline terminated early"], [[3, 4]]),
+    (["Page 9 is not one of these"], [[3, 4]]),
+])  # fmt: skip
+def test_only_the_affected_pages_are_reported(docling, tmp_path, messages, unread):
+    docling.unreadable, docling.messages = {3}, messages
+    cache = tmp_path / "docling-x.json"
+    docling_io.convert_cached(make_pdf(tmp_path / "a.pdf", 6), Config().pdf, cache, 2)
+    assert docling_io.unread_pages(cache) == unread
 
 
 def test_only_one_rendered_page_is_kept(tmp_path):

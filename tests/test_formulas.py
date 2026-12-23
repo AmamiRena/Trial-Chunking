@@ -15,6 +15,7 @@ from doc2topics.enrich.formulas import (
     text_is_formula_like,
 )
 from doc2topics.ir import Block
+from doc2topics.quality import review
 
 # Real CodeFormula output for the INV101 summary sheet (CPU run)
 GARBLED = [
@@ -164,13 +165,38 @@ def test_repair_replaces_suspects_and_caches(tmp_path, monkeypatch):
 
 
 def test_repair_keeps_original_on_failure_or_bad_answer(tmp_path, monkeypatch):
-    fake = FakeTranscriber([RuntimeError("rate limited"), "P o i n t s = 1", "NONE"])
+    """Only a missing answer is asked for again: the others would come out the same, and cost the same."""
+    fake = FakeTranscriber([RuntimeError("rate limited"), "P o i n t s = 1", "NONE", r"$$\frac{a}{b$$", " ", "x = 1"])
     monkeypatch.setattr(formulas, "make_transcriber", lambda provider, model: fake)
-    blocks = [suspect(color=1), suspect(color=2), suspect(color=3)]
-    before = [b.md for b in blocks]
+    statuses = [("pending", "no_answer"), ("rejected", "garbled_answer"), ("rejected", "no_formula"),
+                ("rejected", "unbalanced_answer"), ("rejected", "empty_answer")]  # fmt: skip
+    for run in (1, 2):
+        blocks = [suspect(color=c) for c in range(1, 6)]
+        before = [(b.kind, b.md, b.source) for b in blocks]
+        assert repair_formulas(blocks, "openai", "m", tmp_path / "f.json") == run - 1
+        assert fake.calls == 4 + run
+        assert [review(b) for b in blocks] == statuses
+        assert [(b.kind, b.md, b.source) for b in blocks][run - 1 :] == before[run - 1 :]
+        statuses[0] = ("model_repaired", "")
+    assert blocks[0].md == "$$\nx = 1\n$$" and blocks[0].source == before[0][2]
+    assert blocks[1].answer.text == "P o i n t s = 1"  # what was refused is kept, too
 
-    assert repair_formulas(blocks, "openai", "m", tmp_path / "f.json") == 0
-    assert [b.md for b in blocks] == before and all(b.kind == "text" for b in blocks)
+
+def test_a_well_formed_answer_with_another_number_is_never_taken_for_the_source(tmp_path, monkeypatch):
+    """The LaTeX alone doesn't show the mistake, so the formula is marked, and what was found stays next to it."""
+    fake = FakeTranscriber([r"D = \frac{4.52}{1.05}"])
+    monkeypatch.setattr(formulas, "make_transcriber", lambda provider, model: fake)
+    block = suspect("D = 4.25 1.05")
+    assert repair_formulas([block], "openai", "m", tmp_path / "f.json") == 1
+    assert block.md == "$$\nD = \\frac{4.52}{1.05}\n$$" and block.source.text == "D = 4.25 1.05"
+    assert review(block) == ("model_repaired", "")
+    answer = block.answer
+    assert (answer.question, answer.provider, answer.model, answer.text) == ("formula/1", "openai", "m", r"D = \frac{4.52}{1.05}")
+    assert len(answer.image_sha256) == 64
+
+
+def test_arrows_are_no_brackets():
+    assert braces_balanced(r"a \leftarrow b \Rightarrow \left( c \right)") and not braces_balanced(r"\left( a \rightarrow b")
 
 
 def test_repair_off_by_default(tmp_path, monkeypatch):

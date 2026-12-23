@@ -425,9 +425,9 @@ def test_an_edited_topic_keeps_the_evidence_of_what_is_still_there(tmp_path, mon
         assert place["artifact"] == "01-book.md" and "page" not in place
         assert r["original"] == "\n".join(lines[first - 1 : last]) == data[span["start"] : span["end"]].decode()
     assert new[1]["quality"] == {"status": "needs_review", "reason": "missing_picture"}  # it is only on the web
-    assert export.manifest["quality"] == {
-        "blocks": 8, "origins": {"edited_markdown": 3, "source": 5}, "without_location": 0, "needs_review": [new[1]["block_id"]], "warnings": [],
-    }  # fmt: skip
+    quality = export.manifest["quality"]
+    assert (quality["status"], quality["blocks"], quality["origins"]) == ("warnings", 8, {"edited_markdown": 3, "source": 5})
+    assert (quality["needs_review"], quality["without_location"]) == ([new[1]["block_id"]], 0)
 
     again = export.manifest["export_id"]
     relate_again(out, Config())

@@ -3,7 +3,8 @@
 PDFs built from stacked text boxes trip CodeFormula up in two ways: it spells words letter by letter
 ("\\ D o t i l e d"), or the formula never reaches it and arrives as plain text with the fraction bar
 lost ("Rate = Number of Issuers Total Issuers"), often split over several small text items. The
-heuristics below flag both cases; ``repair_formulas`` replaces the flagged blocks with fresh LaTeX.
+heuristics below flag both cases; ``repair_formulas`` shows a fresh transcription in place of the flagged blocks. That it is
+well-formed doesn't mean that it is right, so what was found stays in ``Block.source`` and the answer in ``Block.answer``.
 """
 
 from __future__ import annotations
@@ -11,12 +12,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..ir import Block
+from ..quality import REASONS
 from ..requirements_check import ensure
-from .ask import ask_about_images
+from .ask import Question, ask_about_images
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +30,8 @@ PROMPT = (
     "no $ delimiters, code fences or explanation. If the image shows no formula, reply NONE."
 )
 PROMPT_VERSION = "1"  # bump when PROMPT changes so cached transcriptions are redone
+MAX_TOKENS = 800  # of an answer
+MAX_LETTERS = 3  # single letters in a row that are still normal: acronyms like "C P R"
 
 _TEXT_ARG = re.compile(r"\\(?:text|mathrm|textrm|operatorname)\s*\{[^{}]*\}")
 _SINGLE_LETTER = re.compile(r"[A-Za-z]")
@@ -51,18 +55,15 @@ def braces_balanced(latex: str) -> bool:
             return False
     return (
         depth == 0
-        and latex.count("\\left") == latex.count("\\right")
+        and len(re.findall(r"\\left(?![a-zA-Z])", latex)) == len(re.findall(r"\\right(?![a-zA-Z])", latex))  # not \\leftarrow
         and latex.count("\\begin{") == latex.count("\\end{")
     )
 
 
-def latex_is_suspicious(latex: str, max_letter_run: int = 3) -> bool:
-    """True for LaTeX that is probably garbled: words spelled letter by letter, or unbalanced groups.
-
-    Runs of up to three single letters are allowed, since acronyms like "C P R" are normal output.
-    """
+def latex_is_suspicious(latex: str) -> bool:
+    """True for LaTeX that is probably garbled: words spelled letter by letter, or unbalanced groups."""
     latex = latex.strip()
-    return not latex or spelled_out_run(latex) > max_letter_run or not braces_balanced(latex)
+    return not latex or spelled_out_run(latex) > MAX_LETTERS or not braces_balanced(latex)
 
 
 _SENTENCE_END = re.compile(r"[.!?:;]\s*$")
@@ -163,43 +164,47 @@ def clean_latex(reply: str) -> str:
     return "" if s.upper() == "NONE" else s
 
 
+def read_answer(reply: str) -> tuple[str, str]:
+    """The LaTeX in a model's reply, and why it can't be used ("" = it can)."""
+    latex = clean_latex(reply)
+    if not latex:
+        return "", "no_formula" if reply.strip() else "empty_answer"
+    if not braces_balanced(latex):
+        return latex, "unbalanced_answer"
+    return latex, "garbled_answer" if spelled_out_run(latex) > MAX_LETTERS else ""
+
+
 def make_transcriber(provider: str, model: str):
     from .captions import ChatModelCaptioner
 
     ensure("pdf.formula_repair", provider)
-    return ChatModelCaptioner(provider, model, prompt=PROMPT, max_tokens=800)
+    return ChatModelCaptioner(provider, model, prompt=PROMPT, max_tokens=MAX_TOKENS)
 
 
 def repair_formulas(
     blocks: list[Block], provider: str, model: str, cache_file: Path, max_failures: int = 3, max_requests: int = 1
 ) -> int:
-    """Re-transcribe suspicious formula blocks from their crops; returns how many were replaced.
+    """Re-transcribe formulas that look garbled from their crops; returns how many are now shown as the model wrote them.
 
-    Results are cached by crop hash + model, so re-runs (e.g. with other chunking options) are free.
-    A failed call or an answer that looks garbled itself keeps the original block. Blocks that got no
-    answer at all stay ``suspect``; the others are settled.
+    Every block that was asked about gets its ``answer``. If there is none, or it can't be used, the block stays as it was.
+    An answer that can't be used is stored as well: the same question would only be answered, and paid for, once more.
     """
     targets = [b for b in blocks if b.suspect and b.image is not None]
     if provider == "none" or not targets:
         return 0
-    answers = ask_about_images(
-        targets,
-        lambda image: hashlib.sha1(
-            image.tobytes() + repr(image.size).encode() + f"{model}/{PROMPT_VERSION}".encode()
-        ).hexdigest(),
-        lambda: make_transcriber(provider, model),
-        cache_file,
-        "Formula repair",
-        max_requests,
-        max_failures,
-    )
+    question = Question(
+        "formula", PROMPT_VERSION, provider, model, {"max_tokens": MAX_TOKENS},
+        lambda image: hashlib.sha1(image.tobytes() + repr(image.size).encode() + f"{model}/1".encode()).hexdigest(),
+    )  # fmt: skip
+    ask_about_images(targets, question, lambda: make_transcriber(provider, model), cache_file, "Formula repair", max_requests, max_failures)
     repaired = 0
-    for i, answer in answers.items():
-        b = targets[i]
-        b.suspect = False
-        latex = clean_latex(answer)
-        if not latex or latex_is_suspicious(latex):
-            log.warning("Keeping original formula on page %s; VLM answer unusable: %r", b.page, answer[:80])
+    for b in targets:
+        if b.answer.text is None:
+            continue
+        latex, problem = read_answer(b.answer.text)
+        if problem:
+            b.answer = replace(b.answer, problem=problem)
+            log.warning("Keeping the formula on page %s as it was found: %s (%r)", b.page, REASONS[problem], b.answer.text[:80])
             continue
         b.kind, b.md = "formula", f"$$\n{latex}\n$$"
         b.refresh()

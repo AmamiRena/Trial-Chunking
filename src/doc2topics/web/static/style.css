@@ -80,7 +80,7 @@ textarea { width: 100%; resize: vertical; }
 /* one document */
 .doc-head { display: grid; grid-template-columns: 1fr auto; gap: 8px 24px; padding: 22px 24px 0; background: var(--surface); border-bottom: 1px solid var(--line); }
 .doc-actions { display: flex; flex-wrap: wrap; gap: 8px; align-content: start; }
-.doc-status, .tabs { grid-column: 1 / -1; }
+.doc-status, .tabs, .doc-head .notice { grid-column: 1 / -1; }
 .doc-status:empty { display: none; }
 .tabs { display: flex; gap: 22px; }
 .tabs a { padding: 8px 0 10px; }

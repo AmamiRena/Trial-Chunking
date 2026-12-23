@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .quality import page_list
 from .render.blocks import BLOCKS_FILE, check_blocks, read_blocks
 from .stages import read_json, sha256_of, write_json
 
@@ -49,6 +50,18 @@ class PublishError(RuntimeError):
 
 class OutputBusy(PublishError):
     """Another conversion is writing to this folder."""
+
+
+class PreviewKept(PublishError):
+    """Pages could not be read, and there is a version without that gap: it stays the current one. ``export``: the preview."""
+
+    def __init__(self, export: Export):
+        unread = page_list(export.manifest["quality"]["pages"]["unread"])
+        super().__init__(
+            f"{unread[0].upper()}{unread[1:]} could not be read completely, so the version you have stays the current one. The log of the "
+            f"reading stage says why. Convert the document again to try once more. What was read is stored as a preview in {export.root}"
+        )
+        self.export = export
 
 
 class OutputConflict(PublishError):
@@ -198,6 +211,13 @@ def begin_export(out_dir: Path) -> Iterator[Path]:
         yield folder
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def keep_export(out_dir: Path, draft: Path) -> Export:
+    """Check the export in ``draft`` and store it beside the current version, which stays."""
+    _seal(draft)
+    name = validate_export(draft).manifest["export_id"]
+    return validate_export(_store(out_dir, draft, name))
 
 
 def commit_export(out_dir: Path, draft: Path) -> dict:

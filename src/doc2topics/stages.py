@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .evidence import Source
-from .ir import Block, Topic, count_tokens
+from .ir import Answer, Block, Topic, count_tokens
 from .run_logging import log_scope
 
 log = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ STAGES = {  # in order; the names are shown to the user
     "render": "Writing topic files",
     "relate": "Linking topics",
 }
-VERSIONS = {**dict.fromkeys(STAGES, 1), "read": 3, "segment": 3}  # raise one when its stage's code changes results, so stored ones are redone
+VERSIONS = {**dict.fromkeys(STAGES, 1), "read": 3, "formulas": 2, "captions": 2, "segment": 3}  # raise one when its stage's code changes results, so stored ones are redone
 
 _BOOKKEEPING = {"record.json", "log.txt"}
 
@@ -65,10 +65,13 @@ class StageResult:
 
 
 def write_json(path: Path, data) -> None:
-    """Written next to the target and renamed, so a crash never leaves half a file."""
+    """Written next to the target and renamed, so neither a crash nor a power cut leaves half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(data, ensure_ascii=False, indent=1))
+        f.flush()
+        os.fsync(f.fileno())
     tmp.replace(path)
 
 
@@ -269,6 +272,8 @@ _DEFAULTS = Block(kind="", md="")
 def _pack(b: Block) -> dict:
     data = {f: v for f in _FIELDS if (v := getattr(b, f)) != getattr(_DEFAULTS, f) or f in ("kind", "md")}
     data["source"] = b.source.as_dict()
+    if b.answer:
+        data["answer"] = vars(b.answer)
     if isinstance(b.image, Path):
         data["image"] = "/".join(b.image.parts[-2:])  # "assets/fig-0001.png", "crops/crop-0001.png"
     return data
@@ -277,7 +282,10 @@ def _pack(b: Block) -> dict:
 def _unpack(data: dict, folder: Path) -> Block:
     data = dict(data)
     image = data.pop("image", None)
-    block = Block(**data | {"source": Source.from_dict(data["source"])})
+    data["source"] = Source.from_dict(data["source"])
+    if "answer" in data:
+        data["answer"] = Answer(**data["answer"])
+    block = Block(**data)
     if block.md != data["md"]:  # exactly as stored, whatever Block tidies on creation
         block.md, block.tokens = data["md"], count_tokens(data["md"])
     if image and (folder / image).exists():

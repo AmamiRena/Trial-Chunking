@@ -11,29 +11,36 @@ import hashlib
 import json
 import logging
 import shutil
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .config import Config
+from .enrich.captions import PROMPT_VERSION as CAPTION_PROMPT
 from .enrich.captions import caption_pictures
-from .enrich.formulas import PROMPT_VERSION, repair_formulas
+from .enrich.formulas import PROMPT_VERSION as FORMULA_PROMPT
+from .enrich.formulas import braces_balanced, repair_formulas
 from .evidence import Location, digest, identify
 from .ingest.assets import AssetWriter
+from .ingest.pages import page_numbers
 from .ir import Block, Topic, token_counter
 from .publish import (
     Export,
     OutputConflict,
+    PreviewKept,
     PublishError,
     begin_export,
     changed_files,
     commit_export,
+    keep_export,
     output_lock,
     recover_export,
     refuse_changed,
     resolve_export,
 )
+from .quality import EARLIER_VERSION, is_preview, page_list, review
 from .relate import GRAPH_FILE, write_graph
 from .render.blocks import BLOCKS_FILE, read_topics
 from .render.index import describe, write_manifest, write_output
@@ -76,12 +83,14 @@ def _docling_cache(cfg: Config, cache: Path, sha: str) -> Path:
 
 
 def load_blocks(
-    src: Path, cfg: Config, out_dir: Path, sha: str, cache: Path | None = None
+    src: Path, cfg: Config, out_dir: Path, sha: str, cache: Path | None = None, warnings: list[dict] | None = None
 ) -> tuple[list[Block], str | None]:
     """Ingest any supported file into IR blocks (+ the document title when the source has one).
 
-    Pictures are written to ``out_dir``; what the engines read is kept in ``cache`` (``out_dir/.cache``).
+    Pictures are written to ``out_dir``; what the engines read is kept in ``cache`` (``out_dir/.cache``). What this way of
+    reading has lost, or may have, is added to ``warnings``.
     """
+    warnings = [] if warnings is None else warnings
     cache = cache or out_dir / ".cache"
     assets = AssetWriter(out_dir, min_px=cfg.vlm.min_image_px)
     assets.reset()
@@ -93,19 +102,24 @@ def load_blocks(
         return blocks_from_markdown(src.read_text(encoding="utf-8-sig"), src.parent, assets, src.name), None
 
     if suffix == ".epub":
-        from .ingest.epub import Chapters, epub_chapters_html, epub_to_markdown, epub_title, has_pandoc
+        from .ingest.epub import Chapters, epub_chapters_html, epub_to_markdown, epub_title, has_pandoc, lost_pictures
 
         if has_pandoc():
             from .ingest.markdown import blocks_from_markdown
 
             md, media_root = epub_to_markdown(src, cache / f"pandoc-{sha[:12]}")
+            if lost := lost_pictures(src, md):
+                message = f"pandoc left out {len(lost)} picture{'s' * (len(lost) > 1)} of this EPUB: {', '.join(lost)}."
+                log.warning(message)
+                warnings.append({"code": "lost_pictures", "message": message})
             return blocks_from_markdown(md, media_root, assets, "pandoc.md", Chapters()), epub_title(src)
         log.warning(NO_PANDOC["message"])
+        warnings.append(NO_PANDOC)
         from .ingest.docling_io import convert_html_chapters, docling_to_blocks
 
         blocks = []
         for name, doc in convert_html_chapters(epub_chapters_html(src)):
-            for b in docling_to_blocks(doc, assets):
+            for b in docling_to_blocks(doc, assets, warnings=warnings):
                 b.source = replace(b.source, locations=(Location(chapter=name),))
                 blocks.append(b)
         return blocks, epub_title(src)
@@ -122,7 +136,7 @@ def load_blocks(
     doc = convert_cached(src, cfg.pdf, _docling_cache(cfg, cache, sha), cfg.resources.batch_pages)
     page_images = PageImages(doc, src) if cfg.pdf.formula_repair != "none" else None
     try:
-        blocks = docling_to_blocks(doc, assets, frozenset(cfg.pdf.drop_picture_classes), page_images)
+        blocks = docling_to_blocks(doc, assets, frozenset(cfg.pdf.drop_picture_classes), page_images, warnings)
     finally:
         if page_images is not None:
             page_images.close()
@@ -176,19 +190,16 @@ def _parsers(src: Path, cfg: Config, cache: Path, sha: str) -> dict:
     return {"docling": docling_version(_docling_cache(cfg, cache, sha))}
 
 
-def _reading_warnings(src: Path, cache: Path, sha: str, parsers: dict) -> list[dict]:
-    """What this way of reading has lost, or may have."""
-    if src.suffix.lower() != ".epub":
-        return []
-    if "pandoc" not in parsers:
-        return [NO_PANDOC]
-    from .ingest.epub import lost_pictures
+def _pages(src: Path, cfg: Config, cache: Path, sha: str) -> dict | None:
+    """Which pages of a PDF were asked for, and which of them could not be read; as [first, last]."""
+    if src.suffix.lower() != ".pdf":
+        return None
+    from .ingest.docling_io import unread_pages
 
-    if not (lost := lost_pictures(src, cache / f"pandoc-{sha[:12]}")):
-        return []
-    message = f"pandoc left out {len(lost)} picture{'s' * (len(lost) > 1)} of this EPUB: {', '.join(lost)}"
-    log.warning(message)
-    return [{"code": "lost_pictures", "message": message}]
+    numbers = page_numbers(src, cfg.pdf.page_range)
+    # the other engines stop with an error instead
+    unread = unread_pages(_docling_cache(cfg, cache, sha)) if cfg.pdf.reader == "docling" else []
+    return {"requested": [[numbers[0], numbers[-1]]], "unread": unread}
 
 
 def convert(
@@ -202,6 +213,8 @@ def convert(
 
     ``on_stage`` is called with a short description as each stage begins. ``until`` names the last stage
     to run (see ``stages.STAGES``); a later call goes on from there. The manifest is empty before "render".
+    Its ``quality`` says how far the result can be trusted. If pages could not be read, the result is a preview: it is only
+    published as long as there is no complete version, otherwise that one stays and PreviewKept is raised.
     """
     cfg = cfg or Config()
     src, out_dir = Path(src), Path(out_dir)
@@ -229,32 +242,33 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
     embedder = lazy_embeddings(cfg.embeddings)
 
     def read(folder: Path) -> Outcome:
-        from .ingest.docling_io import parts_folder
-
-        blocks, title = load_blocks(src, cfg, folder, sha, cache)
+        warnings: list[dict] = []
+        blocks, title = load_blocks(src, cfg, folder, sha, cache, warnings)
+        for b in blocks:  # whoever read them; more is known about those of docling
+            b.suspect = b.suspect or b.kind == "formula" and not braces_balanced(b.md)
         identify(blocks, sha)
         save_blocks(folder, blocks, title)
         counts = [sum(b.kind == k for b in blocks) for k in ("picture", "table", "formula")]
         summary = "{} blocks extracted ({} pictures, {} tables, {} formulas)".format(len(blocks), *counts)
-        by_docling = suffix == ".pdf" and cfg.pdf.reader == "docling"
-        unread = by_docling and parts_folder(_docling_cache(cfg, cache, sha)).exists()
-        parsers = _parsers(src, cfg, cache, sha)
-        details = {"parsers": parsers, "warnings": _reading_warnings(src, cache, sha, parsers)}
-        return Outcome(summary + (", some pages could not be read" if unread else ""), complete=not unread, details=details)
+        pages = _pages(src, cfg, cache, sha)
+        details = {"parsers": _parsers(src, cfg, cache, sha), "pages": pages, "warnings": warnings}
+        if unread := pages and pages["unread"]:
+            summary += f", {page_list(unread)} could not be read completely"
+        return Outcome(summary, complete=not unread, details=details)
 
     def formulas(folder: Path) -> Outcome:
         blocks, title = load_stored_blocks(latest.folder)
-        suspects = sum(b.suspect and b.image is not None for b in blocks)
         repaired = repair_formulas(
             blocks, cfg.pdf.formula_repair, cfg.pdf.formula_repair_model_name, cache / "formulas.json", max_requests=requests
         )
-        unanswered = sum(b.suspect and b.image is not None for b in blocks)
+        found = Counter(review(b)[0] for b in blocks)
         for b in blocks:
             b.image = b.image if b.kind == "picture" else None  # the crops have served their purpose
         link_assets(latest.folder, folder)
         save_blocks(folder, blocks, title)
-        note = f", {unanswered} without an answer" if unanswered else ""
-        return Outcome(f"{repaired} of {suspects} suspicious formulas repaired{note}", complete=not unanswered)
+        notes = {"rejected": "with an answer that can't be used", "pending": "without an answer", "needs_review": "without a picture to ask about"}
+        note = "".join(f", {found[status]} {text}" for status, text in notes.items() if found[status])
+        return Outcome(f"{repaired} of {sum(b.suspect for b in blocks)} suspicious formulas repaired{note}", complete=not found["pending"])
 
     def captions(folder: Path) -> Outcome:
         blocks, title = load_stored_blocks(latest.folder)
@@ -281,7 +295,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
             "source_sha256": sha,
             "converter": {"name": "doc2topics", "version": _installed("doc2topics")},
             "parsers": was_read.details.get("parsers", {}),
-            "quality": {"warnings": was_read.details.get("warnings", [])},
+            "quality": {k: was_read.details.get(k) for k in ("pages", "warnings")},
             "settings_sha256": digest({k: v for k, v in config.items() if k != "resources"}),  # those only change the speed
             "config": config,
         }
@@ -307,7 +321,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
     if cfg.pdf.formula_repair == "none" or suffix != ".pdf" or cfg.pdf.reader != "docling":
         store.skip("formulas", "switched off" if cfg.pdf.formula_repair == "none" else "only applies to PDFs read by docling")
     else:
-        repair = {"provider": cfg.pdf.formula_repair, "model": cfg.pdf.formula_repair_model_name, "prompt": PROMPT_VERSION}
+        repair = {"provider": cfg.pdf.formula_repair, "model": cfg.pdf.formula_repair_model_name, "prompt": FORMULA_PROMPT}
         latest = store.run("formulas", repair, latest.digest, formulas)
     if done("formulas"):
         return manifest
@@ -316,7 +330,7 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
     if cfg.vlm.provider == "none":
         store.skip("captions", "switched off")
     else:
-        vlm = {"provider": cfg.vlm.provider, "model": cfg.vlm.model_name, "max_words": cfg.vlm.max_words}
+        vlm = {"provider": cfg.vlm.provider, "model": cfg.vlm.model_name, "max_words": cfg.vlm.max_words, "prompt": CAPTION_PROMPT}
         latest = store.run("captions", vlm, latest.digest, captions)
     if done("captions"):
         return manifest
@@ -340,6 +354,8 @@ def _convert(src: Path, sha: str, out_dir: Path, cfg: Config, on_stage: Callable
                 shutil.copy2(graph.folder / GRAPH_FILE, draft)
             else:
                 store.skip("relate", "switched off")
+        if is_preview(manifest) and (current := resolve_export(out_dir)) and not is_preview(current.manifest):
+            raise PreviewKept(keep_export(out_dir, draft))
         return commit_export(out_dir, draft)
 
 
@@ -377,6 +393,7 @@ def _copy_with_edits(out_dir: Path, draft: Path) -> tuple[dict, list[Topic]]:
     """The current version without its map, with the topics as they are in the output folder now."""
     export = _published(out_dir)
     manifest = export.manifest
+    manifest.setdefault("quality", {"warnings": [EARLIER_VERSION]})
     entries = manifest["topics"]
     edited = {*changed_files(out_dir)}
     if others := edited - {e["file"] for e in entries}:

@@ -10,7 +10,8 @@ from pathlib import Path
 
 from ..evidence import identify
 from ..ir import Topic, token_counter
-from .blocks import summary, write_blocks
+from ..quality import summary
+from .blocks import write_blocks
 from .markdown import Span, render_topic, slugify
 
 
@@ -61,7 +62,7 @@ def write_manifest(manifest: dict, topics: list[Topic], places: list[list[Span]]
     """Everything that describes the topic files, which are there already. ``places``: the spans in each of them."""
     write_blocks([(e["file"], t, spans) for e, t, spans in zip(manifest["topics"], topics, places, strict=True)], folder)
     manifest["total_tokens"] = sum(e["tokens"] for e in manifest["topics"])
-    manifest["quality"] = summary([b for t in topics for b in t.blocks]) | {"warnings": manifest.get("quality", {}).get("warnings", [])}
+    manifest["quality"] = summary([b for t in topics for b in t.blocks], manifest.get("quality") or {})
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "00_index.md").write_bytes(index_md(manifest).encode())
 
@@ -74,4 +75,5 @@ def index_md(manifest: dict) -> str:
         section = " > ".join(e["path"]).replace("|", "\\|")
         rows.append(f"| {e['id']} | [{title}]({e['file']}) | {section} | {pages} | {e['tokens']} |")
     head = f"# {manifest['title']}\n\n{len(manifest['topics'])} topics, {manifest['total_tokens']} tokens total.\n"
+    head += "".join(f"\n> {note}\n" for note in (manifest.get("quality") or {}).get("messages", []))
     return head + "\n" + "\n".join(rows) + "\n"

@@ -15,9 +15,10 @@ from pathlib import Path
 from ..config import PdfConfig
 from ..evidence import Location, Source, joined
 from ..ir import Block
+from ..stages import read_json, write_json
 from .assets import AssetWriter, SavedPicture
 from .markdown import picture_block
-from .pages import page_numbers
+from .pages import ReadingError, page_numbers
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +66,8 @@ def convert_cached(src: Path, cfg: PdfConfig, cache_file: Path, batch_pages: int
     A PDF is read ``batch_pages`` pages at a time. Docling holds the bitmaps of every page it was given
     until the last one is done, which takes gigabytes for a book. Each finished batch is stored in
     ``parts_folder(cache_file)``, so an interrupted run continues there. The folder is still there
-    afterwards if docling could not read some pages: their batch is tried again by the next run.
+    afterwards if docling could not read some pages (see ``unread_pages``): their batch is tried again by the next run.
+    ReadingError: it could not read any.
     """
     from docling_core.types.doc import DoclingDocument, ImageRefMode
 
@@ -90,7 +92,7 @@ def convert_cached(src: Path, cfg: PdfConfig, cache_file: Path, batch_pages: int
     for file in folder.glob("p*.json"):
         first, last = map(int, re.findall(r"\d+", file.stem))
         stored[first] = (last, file)
-    converter, parts, incomplete, n = None, [], False, pages[0]
+    converter, parts, unread, n = None, [], [], pages[0]
     while n <= pages[-1]:
         if n in stored:
             last, file = stored[n]
@@ -100,24 +102,29 @@ def convert_cached(src: Path, cfg: PdfConfig, cache_file: Path, batch_pages: int
             next_stored = min((first for first in stored if first > n), default=pages[-1] + 1)
             last = min(n + batch_pages - 1, next_stored - 1, pages[-1])
             converter = converter or make_converter(cfg)  # keeps its models loaded between batches
-            result = converter.convert(src, page_range=(n, last))
+            result = converter.convert(src, page_range=(n, last), raises_on_error=False)  # the other batches may be fine
             doc = result.document
-            if result.errors:
-                incomplete = True
-                for e in result.errors:
-                    log.warning("docling could not read everything on pages %d-%d: %s", n, last, e.error_message)
+            if failed := _failed_pages(doc, result.errors, n, last):
+                unread += failed
+                problem = "; ".join(e.error_message for e in result.errors) or "docling gives no reason"
+                log.warning("docling could not read everything on pages %d-%d: %s", n, last, problem)
             else:
                 tmp = folder / "unfinished.tmp"
                 doc.save_as_json(tmp, image_mode=ImageRefMode.EMBEDDED)
                 tmp.replace(folder / f"p{n:04d}-{last:04d}.json")
-            parts.append(doc)
+            if doc.pages:
+                parts.append(doc)
             del result
             gc.collect()  # page bitmaps sit in reference cycles; don't let two batches pile up
             log.info("Pages %d-%d read (up to %d)", n, last, pages[-1])
         n = last + 1
     del converter
+    if not parts:
+        raise ReadingError(f"docling could not read any page of {src.name}: {problem}")
     doc = join_documents(parts)
-    if not incomplete:
+    if unread:
+        write_json(folder / _UNREAD, {"pages": _merged(unread)})
+    else:
         tmp = cache_file.with_suffix(".tmp")
         doc.save_as_json(tmp, image_mode=ImageRefMode.EMBEDDED)
         tmp.replace(cache_file)
@@ -128,6 +135,34 @@ def convert_cached(src: Path, cfg: PdfConfig, cache_file: Path, batch_pages: int
 
 def parts_folder(cache_file: Path) -> Path:
     return cache_file.with_suffix(".parts")
+
+
+_UNREAD = "unread.json"
+
+
+def unread_pages(cache_file: Path) -> list[list[int]]:
+    """First and last page of every part that docling could not read in the last run; the whole batch if it didn't say
+    which of its pages it was."""
+    return read_json(parts_folder(cache_file) / _UNREAD).get("pages", [])
+
+
+def _failed_pages(doc, errors: list, first: int, last: int) -> list[list[int]]:
+    failed = [[n, n] for n in range(first, last + 1) if n not in doc.pages]
+    for e in errors:
+        named = re.match(r"Page (\d+)\b", e.error_message)  # most of docling's messages say which one
+        n = int(named[1]) if named else 0
+        failed.append([n, n] if first <= n <= last else [first, last])
+    return failed
+
+
+def _merged(ranges: list[list[int]]) -> list[list[int]]:
+    out: list[list[int]] = []
+    for first, last in sorted(ranges):
+        if out and first <= out[-1][1] + 1:
+            out[-1][1] = max(last, out[-1][1])
+        else:
+            out.append([first, last])
+    return out
 
 
 def _note_version(cache_file: Path) -> None:
@@ -177,7 +212,8 @@ def join_documents(parts: list):
 def _join_cut_paragraphs(doc, ends: list[int]) -> None:
     """Docling puts a paragraph together that runs over a page break, but can't see from one batch into the next. There
     the same is done here, by docling's rule (ReadingOrderPredictor.predict_merges) and with the same result, so that
-    the size of the batches doesn't show. ``ends``: the last page of every batch."""
+    the size of the batches doesn't show. ``ends``: the last page of every batch. Nothing is joined over a page that
+    could not be read."""
     from docling_core.types.doc import DocItemLabel
 
     between = {DocItemLabel.PAGE_HEADER, DocItemLabel.PAGE_FOOTER, DocItemLabel.TABLE, DocItemLabel.PICTURE,
@@ -189,7 +225,8 @@ def _join_cut_paragraphs(doc, ends: list[int]) -> None:
         if item.label != DocItemLabel.TEXT:
             first = None
             continue
-        apart = first and bisect_left(ends, first.prov[-1].page_no) != bisect_left(ends, item.prov[0].page_no)
+        a, b = first.prov[-1].page_no if first else 0, item.prov[0].page_no
+        apart = first and bisect_left(ends, a) != bisect_left(ends, b) and all(n in doc.pages for n in range(a, b))
         if apart and re.search(r".[a-z,\-\u00AD]\s*$", first.text) and re.match(r"\s*[a-zA-Z\u00C0-\u024F].", item.text):
             _append(first, item)
         else:
@@ -430,10 +467,15 @@ def _running_heads(doc) -> set[str]:
 
 
 def docling_to_blocks(
-    doc, assets: AssetWriter, drop_picture_classes: frozenset[str] = frozenset(), page_images: PageImages | None = None
+    doc,
+    assets: AssetWriter,
+    drop_picture_classes: frozenset[str] = frozenset(),
+    page_images: PageImages | None = None,
+    warnings: list[dict] | None = None,
 ) -> list[Block]:
     """DoclingDocument -> IR blocks. With ``page_images`` (formula repair on), each formula is merged
-    with the stacked text fragments around it into one block that carries its page crop."""
+    with the stacked text fragments around it into one block that carries its page crop. Without them nothing is merged,
+    and what looks garbled is only marked. What is left out for good is added to ``warnings``."""
     from docling_core.types.doc import (
         DocItemLabel,
         ListItem,
@@ -447,16 +489,14 @@ def docling_to_blocks(
     # captions are rendered with their table/picture; orphan captions stay as text
     attached = {ref.cref for item in [*doc.tables, *doc.pictures] for ref in item.captions} | _running_heads(doc)
     items = [item for item, _ in doc.iterate_items() if item.self_ref not in attached and (getattr(item, "text", "x") or item.orig)]
-    cluster_of: dict[int, tuple[list[int], bool]] = {}
-    regions: list = []
-    if page_images is not None:
-        clusters, regions = _formula_clusters(doc, items)
-        cluster_of = {i: c for c in clusters for i in c[0]}
+    clusters, regions = _formula_clusters(doc, items)
+    cluster_of = {i: c for c in clusters for i in c[0]} if page_images is not None else {}
+    garbled = {i for members, suspect in clusters if suspect for i in members}
     blocks: list[Block] = []
     unread = 0
     for idx, item in enumerate(items):
         page = item.prov[0].page_no if getattr(item, "prov", None) else None
-        label = getattr(item, "label", None)
+        label, before = getattr(item, "label", None), len(blocks)
 
         if idx in cluster_of:
             members, suspect = cluster_of[idx]
@@ -464,6 +504,8 @@ def docling_to_blocks(
                 blocks.append(_cluster_block(doc, items, members, regions, suspect, page_images, assets))
         elif isinstance(item, TableItem):
             md, caption = item.export_to_markdown(doc=doc).strip(), item.caption_text(doc)
+            if caption and not md.startswith("|"):  # docling writes it above the table as well
+                md = md[md.find("\n|") + 1 :]
             if md:
                 blocks.append(Block(kind="table", md=md, caption=caption, page=page, source=_source(doc, item, "table", md, caption)))
         elif isinstance(item, PictureItem):
@@ -508,6 +550,11 @@ def docling_to_blocks(
         elif isinstance(item, TextItem) and label not in skip_labels:
             if item.text.strip():
                 blocks.append(_paragraph(doc, item, page))
+        if idx in garbled and len(blocks) > before:
+            blocks[-1].suspect = True
     if unread:
-        log.warning("%d pictures without a caption could not be read; they are left out", unread)
+        message = f"{unread} pictures without a caption could not be read, so they are left out."
+        log.warning(message)
+        if warnings is not None:
+            warnings.append({"code": "unread_pictures", "message": message})
     return blocks

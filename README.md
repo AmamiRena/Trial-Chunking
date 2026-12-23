@@ -48,6 +48,12 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
 - **Every passage can be traced back**: `blocks.jsonl` says for each paragraph, formula, table and picture where it was
   in the source and which bytes of which topic file show it. What you cite can still be looked up after the document was
   converted again ([details](#sources-and-citations)).
+- **Fewer silent losses while reading**: headings, formulas and code are recognised without empty lines around them, a
+  paragraph over two pages names both, and a formula that isn't closed or a picture that is missing is reported
+  ([details](#reading-markdown-and-epub)).
+- **Gaps are named**: pages that could not be read, pictures without a description and formulas that may be garbled are
+  listed with the result. A conversion with missing pages never replaces a complete one
+  ([details](#how-far-the-result-can-be-trusted)).
 - **Chapters stay apart**: short chapters are no longer merged, even if they have the same title, and evenly mixed text
   is cut into even pieces. An embedding model is only loaded if a decision depends on it.
 - **Independent stages**: every step stores its output and its log, and is only done again when its input or its
@@ -70,7 +76,8 @@ $$P = \sum_{t=1}^{n}\frac{C}{(1+y)^t} + \frac{F}{(1+y)^n}$$
 
 1. **Ingest** – PDF/DOCX/HTML through **docling** (layout model, TableFormer tables, formula→LaTeX,
    picture crops). EPUB through **pandoc** (MathML→LaTeX, images extracted); docling has no EPUB
-   reader. The docling result is cached in `out/<doc>/.cache/`, so re-chunking is fast.
+   reader. The docling result is cached in `out/<doc>/.cache/`, so re-chunking is fast. Markdown, also pandoc's and that
+   of OCR engines, through **markdown-it** ([details](#reading-markdown-and-epub)).
 2. **Flatten** to format-agnostic blocks (`ir.py`): heading, text, list, table, formula, picture,
    code. Page headers/footers are dropped.
 3. **Caption pictures** with a vision model, if one is chosen (local SmolVLM, or Claude/OpenAI via LangChain).
@@ -126,7 +133,53 @@ delete them, in the web app's **Stages** tab or by removing their folder; the to
 
 `--until` stops after a stage; the next run goes on from there. `stages` without `--log` lists what is stored.
 Answers of OCR engines and models are kept separately in `.cache/` (`ocr-*`, `docling-*`, `captions.json`,
-`formulas.json`, `vectors-*`), so doing a stage again doesn't ask, or pay, for them twice.
+`formulas.json`, `vectors-*`), so doing a stage again doesn't ask, or pay, for them twice. An answer about a picture only
+counts for the same picture, provider, model, prompt and length. Those of earlier versions are still used; if it isn't
+certain what some of them belong to, the log says how many are asked for again.
+
+### Reading Markdown and EPUB
+
+- Blocks don't need empty lines between them, and each one knows its lines. A long list is cut where an empty line stands
+  between two items. Indented code and the settings at the top of a file are shown as fenced code.
+- **Formulas** between `$$` may contain empty lines only inside `\begin … \end` or braces. If a `$$` has no counterpart, its
+  paragraph stays as it is and is marked for review; the rest of the book isn't affected.
+- **Pictures** are copied into `assets/`. One that can't be read becomes `[Figure: caption]`. Pictures on the web aren't
+  fetched, their link stays. Both are marked for review.
+- **EPUB**: the marks for links and pages are taken out of the text. They become the `chapter` of each passage and the page
+  of the printed book, if the publisher marked where it begins. pandoc 2 only keeps the first picture of a figure; the names
+  of pictures it leaves out are reported.
+- **EPUB without pandoc** is read by docling, which loses formulas and pictures. The log and the manifest say so.
+
+### How far the result can be trusted
+
+Every conversion ends with a status and the reasons for it. The command line prints them, `00_index.md` begins with them,
+the web app shows them, and the manifest has them as `quality`:
+
+| `status` | Meaning |
+|---|---|
+| `complete` | all pages were read and nothing stood out |
+| `warnings` | all pages were read, but a passage should be checked or a model didn't answer |
+| `preview` | some pages are missing or incomplete; `pages` says which were asked for and which are `unread` |
+
+**Missing pages.** If docling can't read some pages, the others are still converted, and the result is a preview. If you have
+a complete version already, that one stays: the command ends with an error that names the pages, and the preview is stored in
+`.revisions/`. The next run only reads the missing batches again, and its result replaces the preview once all pages are there.
+The other OCR engines stop with an error instead, and go on from there in the next run.
+
+**Single passages.** The manifest lists the ids of the blocks that need a look, and `blocks.jsonl` has the reason:
+
+| `status` of a block | What you see in the topic file | Asked again |
+|---|---|---|
+| `unflagged` | what was found. Nothing stood out, which is no proof that it is right | |
+| `needs_review` | what was found, but a formula may be garbled, or something is missing or isn't closed | no |
+| `pending` | what was found; a model was asked, but didn't answer | by the next run |
+| `rejected` | what was found; the model's answer was empty, "NONE" or malformed | no |
+| `model_repaired` | what a model wrote in place of a formula that looked garbled. It is well-formed, but nobody compared the numbers | no |
+
+For all of these `original` is still what was found, and `answer` has the model's words with the provider, the model, the
+version of the prompt (`question`) and a checksum of the picture it was shown. To have formulas or pictures asked about once
+more, choose another model or delete the stored answers (**Stages** in the web app, or `formulas.json` and `captions.json` in
+`.cache/`). That can cost money again.
 
 ### Output folder
 
@@ -175,10 +228,13 @@ manifest = json.loads((version / "manifest.json").read_text())
 
 - `original` is what was found in the source, `text` what the topic file shows. `caption` is the document's own,
   `description` a model's.
-- `locations`: page (from 1) and box on it, or `artifact` and `lines` of a text; `derived` means that this text was itself
-  made from the source, by pandoc for example. A paragraph can have several places. `null` = not known.
+- `locations`: `page` (from 1) and `box` on it, or `artifact` and `lines` of a text; `derived` means that this text was itself
+  made from the source, by pandoc for example. For an EPUB also `chapter`, its file and section, and `page` is the one of the
+  printed book. `null` = not known. A paragraph over two pages has two places: `source` says which bytes of `original` are
+  there, and `hyphen_removed` that `text` goes on without the hyphen at their end.
 - `origin`: `source`, or `bookmark` (a heading that only exists as a PDF bookmark, not on the page), `edited_markdown` (you
-  changed the topic file), `legacy_markdown` (from a folder written before there were records).
+  changed the topic file), `legacy_markdown` (from a folder written before there were records). `bookmark_page` is the page to
+  which the bookmark of a heading leads.
 - `spans`: bytes `start` up to `end` of the file are exactly the field named by `part`. Bytes outside of all spans were added
   by doc2topics, such as the front matter.
 
@@ -206,7 +262,8 @@ taken for the same.
 
 The manifest lists for every topic its `blocks` in order, the `chapter_id` (block id of the chapter's heading), why it begins
 where it does (`split_reason`) and why it may be longer than `max_tokens` (`oversize_reason`), and for the whole document the
-versions of doc2topics and the `parsers`, a fingerprint of the settings (`settings_sha256`) and a `quality` summary.
+versions of doc2topics and the `parsers`, a fingerprint of the settings (`settings_sha256`) and its
+[`quality`](#how-far-the-result-can-be-trusted).
 Topic numbers, file names and the keys of the map can change with every conversion; don't cite them.
 
 ### Memory and requests
@@ -358,7 +415,7 @@ For other web apps; runs on the same server. These endpoints read `DOC2TOPICS_CO
 | Endpoint | Purpose |
 |---|---|
 | `POST /convert` (multipart `file`, optional `config` JSON) | synchronous; returns manifest + each topic's Markdown. 422 if the settings can't work here |
-| `POST /jobs` → `GET /jobs/{id}` | background job for long books |
+| `POST /jobs` → `GET /jobs/{id}` | background job for long books; when it is done with its manifest, whose `quality.status` can be `preview` |
 | `GET /jobs/{id}/download` | zip of the files listed in the manifest |
 | `GET /jobs/{id}/topics/{file}`, `GET /jobs/{id}/assets/{name}` | single topic / image |
 
@@ -478,10 +535,11 @@ The slow test runs docling's models on `tests/fixtures/sample.pdf` (downloads we
   generic captions ("a graph"). For charts/diagrams worth reading, use `--vlm anthropic`, `openai` or `openrouter`.
   Logos, icons, signatures and stamps are dropped via docling's figure classifier.
 - **Formulas**: formulas typeset as real math convert to clean LaTeX; formulas built from stacked
-  text boxes (common in slide-style summary sheets) can come out as plain text or garbled LaTeX.
-  `--formula-repair anthropic|openai|openrouter` (`pdf.formula_repair`) flags those (letter-by-letter LaTeX,
-  unbalanced braces, "Name = ..." text lines and their stacked fragments), crops them from the page
-  and has the VLM re-transcribe them; answers are cached in `.cache/formulas.json` by crop hash.
+  text boxes (common in slide-style summary sheets) can come out as plain text or garbled LaTeX. Those are marked
+  (letter-by-letter LaTeX, unbalanced braces, "Name = ..." text lines and their stacked fragments); now and then a good
+  one is among them. `--formula-repair anthropic|openai|openrouter` (`pdf.formula_repair`) crops them from the page and
+  has a vision model transcribe them. Compare its numbers with the page
+  ([details](#how-far-the-result-can-be-trusted)).
 - **Flat PDF headings**: docling reports most PDF headings as level 1, so the hierarchy is rebuilt:
   parts and chapters from the PDF's bookmarks, the levels below from numbering ("1.", "1.4",
   unnumbered, "1." sub-points) or, without numbering, from font size (estimated from each heading's

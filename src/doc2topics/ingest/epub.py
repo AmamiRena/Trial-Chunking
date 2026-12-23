@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 def epub_to_markdown(src: Path, work_dir: Path) -> tuple[str, Path]:
     """Return (markdown, media_root) where image paths in the markdown are relative to media_root."""
     work_dir.mkdir(parents=True, exist_ok=True)
-    md_file = work_dir / _MARKDOWN
+    md_file = work_dir / "pandoc.md"
     if not md_file.exists():
         unfinished = work_dir / "unfinished.md"
         done = subprocess.run(
@@ -46,7 +46,7 @@ def epub_to_markdown(src: Path, work_dir: Path) -> tuple[str, Path]:
     return md_file.read_text(encoding="utf-8"), work_dir
 
 
-_MARKDOWN, _VERSION = "pandoc.md", "pandoc.version"
+_VERSION = "pandoc.version"
 
 
 def pandoc_version(work_dir: Path) -> str | None:
@@ -55,11 +55,11 @@ def pandoc_version(work_dir: Path) -> str | None:
     return file.read_text(encoding="utf-8") if file.exists() else None
 
 
-def lost_pictures(src: Path, work_dir: Path) -> list[str]:
+def lost_pictures(src: Path, markdown: str) -> list[str]:
     """Pictures of the EPUB that pandoc left out. Version 2, for example, only keeps the first one of a <figure>, without
     a word about the others."""
     there = sum((picture_names(html.decode(errors="replace")) for _, html in epub_chapters_html(src)), Counter())
-    return sorted((there - picture_names((work_dir / _MARKDOWN).read_text(encoding="utf-8"))).elements())
+    return sorted((there - picture_names(markdown)).elements())
 
 
 def has_pandoc() -> bool:
