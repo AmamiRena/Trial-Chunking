@@ -1,0 +1,71 @@
+# Copy to config.yaml (git-ignored) and pass with `doc2topics convert book.pdf -c config.yaml`,
+# or set DOC2TOPICS_CONFIG=config.yaml. API keys come from env vars only:
+# OPENAI_API_KEY, ANTHROPIC_API_KEY, VOYAGE_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY.
+# openrouter: one key for many vendors; models are "<vendor>/<model>" ids from openrouter.ai/models.
+
+embeddings:
+  provider: local          # local | openai | voyage | openrouter | none (none = headings + token limits only)
+  model:                   # empty = provider default: BAAI/bge-small-en-v1.5 | text-embedding-3-small | voyage-3 | openai/text-embedding-3-small
+
+vlm:                       # picture descriptions for text-only LLM readers
+  provider: local          # local | anthropic | openai | openrouter | none
+  model:                   # empty = default: HuggingFaceTB/SmolVLM-256M-Instruct | claude-haiku-5-5 | gpt-4o-mini | anthropic/claude-haiku-5.5
+  max_words: 60
+  min_image_px: 48         # drop icons/decorations smaller than this
+
+chunking:
+  split_level: auto        # auto | 1 (chapters) | 2 (sections) | 3 ...
+  min_tokens: 200          # smaller topics are merged into a similar neighbour
+  max_tokens: 1500         # larger topics are split at semantic breakpoints
+  breakpoint_percentile: 90
+  merge_similarity: 0.5    # min cosine similarity to merge across different parent sections
+
+pdf:
+  ocr: false               # true for scanned PDFs (slower)
+  ocr_engine: docling      # used when ocr is true: docling | paddleocr (both local) | mistral (uploads the pages, billed per page)
+  ocr_model:               # empty = default: mistral-ocr-latest | PP-FormulaNet_plus-M (paddleocr: its formula model)
+  table_mode: accurate     # accurate | fast
+  formula_enrichment: true # formulas -> LaTeX (slow on CPU; false keeps raw text)
+  images_scale: 2.0
+  page_range:              # e.g. [1, 12]; empty = all pages
+  classify_pictures: true  # drop decorative images by class:
+  drop_picture_classes: [logo, icon, signature, stamp, bar_code, qr_code]
+  formula_repair: none     # none | anthropic | openai | openrouter: re-transcribe garbled formulas from their page crops
+  formula_repair_model:    # empty = default: claude-haiku-5-5 | gpt-4o-mini | anthropic/claude-haiku-5.5
+
+relate:                    # relationship map between topics (graph.json); rebuild with `doc2topics relate out/<doc> -c config.yaml`
+  enabled: true            # false = don't write graph.json
+
+  # "see Section 3.2", "Figure 4", "Eq. (5)"
+  references: true
+
+  # terms one topic defines and another uses
+  concepts: true
+  max_concept_edges: 6     # per topic, strongest first
+  max_concept_share: 0.5   # ignore terms found in more than this share of topics
+  aliases: {}              # other names for a concept, e.g. {Loan-to-value ratio: [LTV]}
+  ignore: []               # terms that should never be concepts, e.g. [secondary market]
+  term_model: none         # none | gliner2: also link terms the text uses but never defines (local model, helps with prose)
+
+  # topics about the same thing, by the embeddings provider above
+  similarity: true
+  max_similar_edges: 3     # per topic
+  similar_percentile: 90   # keep pairs scoring above this share of all pairs; higher = fewer, closer links
+  similar_min_score: 0     # also drop links scoring below this (0-1), e.g. 0.1
+  similar_min_topics: 6    # no similar links in documents with fewer topics
+  similar_piece_tokens: 300  # topics are embedded in pieces of this size; changing it re-embeds the document
+
+  # trust in each kind of evidence (0-1), written on the links; the best-trusted definition of a term wins
+  confidence:
+    formula: 0.95          # CPR = 1-(1-SMM)^12       (first five: 0 = don't accept such definitions)
+    heading: 0.85          # "Duration" as a heading
+    label: 0.8             # "Conforming loans : Meet GSE size ..."
+    prose: 0.75            # "X is defined as ..."
+    abbreviation: 0.6      # "Weighted Average Life (WAL)"
+    mention: 0.4           # term_model only: the topic that clearly deals with a term
+    reference: 0.95
+    embedding: 0.5
+
+resources:                 # upper limits; they change how long a document takes, not the result
+  max_requests: 4          # open at once to an online OCR or vision model
+  batch_pages: 16          # PDF pages docling holds in memory at once; lower it if memory runs out

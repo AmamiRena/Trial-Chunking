@@ -1,0 +1,8 @@
+# Intel Macs on macOS 13: PyTorch stopped shipping x86_64 macOS wheels after 2.2.2, and
+# docling-parse >= 5 has no x86_64 wheel (its source build needs a newer libc++ than macOS 13 has).
+# pip install -e ".[local,api,dev]" -c constraints-macos-intel.txt --only-binary=docling-parse,torch,torchvision,opencv-python-headless
+docling<2.75
+docling-parse<5
+torch==2.2.2
+torchvision==0.17.2
+numpy<2

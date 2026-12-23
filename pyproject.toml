@@ -1,0 +1,49 @@
+[project]
+name = "doc2topics"
+version = "0.1.0"
+description = "Split PDF/EPUB books into small, topic-sized Markdown files for LLMs (formulas, tables, pictures preserved)."
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "docling>=2.30",
+    "docling-core>=2.30",
+    "ebooklib>=0.18",
+    "langchain-core>=0.3",
+    "tiktoken>=0.7",
+    "numpy",
+    "pydantic>=2",
+    "pyyaml>=6",
+    "requests>=2.31",         # Mistral OCR
+    "typer>=0.12",
+]
+
+[project.optional-dependencies]
+local = ["langchain-huggingface>=0.1", "sentence-transformers>=2.7"]
+openai = ["langchain-openai>=0.2"]
+openrouter = ["langchain-openai>=0.2"]  # OpenAI-compatible API
+anthropic = ["langchain-anthropic>=0.3"]
+gliner2 = ["gliner2[local]>=2.2", "protobuf", "sentencepiece"]  # relate.term_model
+voyage = ["langchain-voyageai>=0.1"]
+api = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "python-multipart>=0.0.9",
+    "markdown-it-py>=3",      # web app: topic pages
+    "latex2mathml>=3.77",     # web app: formulas
+    "python-dotenv>=1",       # web app: API keys in .env
+]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+doc2topics = "doc2topics.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/doc2topics"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: runs docling models (downloads weights, minutes on CPU)"]

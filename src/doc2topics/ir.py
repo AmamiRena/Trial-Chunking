@@ -1,0 +1,137 @@
+"""Format-agnostic intermediate representation shared by every ingest adapter and stage."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+ATOMIC_KINDS = {"table", "formula", "picture", "code"}
+
+
+@lru_cache(maxsize=1)
+def _encoder():
+    try:
+        import tiktoken
+
+        return tiktoken.get_encoding("cl100k_base")
+    except Exception:  # offline / tiktoken unavailable -> heuristic below
+        return None
+
+
+def count_tokens(text: str) -> int:
+    enc = _encoder()
+    if enc is None:
+        return max(1, len(text) // 4)
+    return len(enc.encode(text, disallowed_special=()))
+
+
+@dataclass
+class Block:
+    """One renderable unit: heading, paragraph, list, table, formula, picture or code."""
+
+    kind: str
+    md: str
+    level: int = 0  # heading level (1 = chapter); unused for other kinds
+    page: int | None = None
+    asset: str | None = None  # picture: path relative to the output folder
+    caption: str = ""  # picture/table: caption from the source
+    description: str = ""  # picture: VLM description
+    # picture, or page crop of a formula: the path of its file, opened only while it is needed (see opened());
+    # a whole book of decoded pictures would take gigabytes. A PIL image works too.
+    image: object = field(default=None, repr=False)
+    size: float = 0.0  # heading: estimated font size in points; 0 = unknown
+    pinned: bool = False  # heading from the PDF's bookmarks: its level is certain
+    suspect: bool = False  # formula that looks garbled; repair_formulas re-transcribes it from `image`
+    tokens: int = 0
+
+    def __post_init__(self) -> None:
+        self.refresh()
+
+    @property
+    def atomic(self) -> bool:
+        return self.kind in ATOMIC_KINDS
+
+    @property
+    def plain(self) -> str:
+        """Text used for embeddings (no image markup, truncated tables)."""
+        if self.kind == "picture":
+            return f"{self.caption} {self.description}".strip()
+        return self.md[:2000]
+
+    def refresh(self) -> None:
+        if self.kind in ("heading", "text", "list"):
+            self.md = "\n".join(_collapse_keep_indent(ln) for ln in self.md.splitlines())
+        self.caption = _SPACES.sub(" ", self.caption).strip()
+        if self.kind == "picture":
+            self.md = render_picture(self)
+        elif self.kind == "table" and self.md.lstrip().startswith("|"):
+            self.md = compact_pipe_table(self.md)
+        self.tokens = count_tokens(self.md)
+
+
+_SPACES = re.compile(r"[ \t ]+")  # PDF text layers often separate words with tabs
+_CELL_SPLIT = re.compile(r"(?<!\\)\|")
+_SEPARATOR_CELL = re.compile(r"^:?-+:?$")
+
+
+def _collapse_keep_indent(line: str) -> str:
+    body = line.lstrip(" ")
+    return line[: len(line) - len(body)] + _SPACES.sub(" ", body).strip()
+
+
+def compact_pipe_table(md: str) -> str:
+    """Drop the column-alignment padding (spaces, long dashes) that costs tokens but carries nothing."""
+    rows = []
+    for line in md.strip().splitlines():
+        cells = [c.strip() for c in _CELL_SPLIT.split(line.strip().strip("|"))]
+        if cells and all(_SEPARATOR_CELL.match(c) for c in cells):
+            cells = [(":" if c.startswith(":") else "") + "---" + (":" if c.endswith(":") and len(c) > 1 else "") for c in cells]
+        rows.append("| " + " | ".join(cells) + " |")
+    return "\n".join(rows)
+
+
+def render_picture(b: Block) -> str:
+    alt = b.caption.replace("\n", " ").replace("]", ")") or "figure"
+    lines = [f"![{alt}]({b.asset})" if b.asset else f"[Figure: {alt}]"]
+    if b.description:
+        lines.append(f"> {b.description}")
+    return "\n".join(lines)
+
+
+@contextmanager
+def opened(image) -> Iterator:
+    """The PIL image behind ``Block.image``; one that came from a file is released again at the end."""
+    if not isinstance(image, (str, Path)):
+        yield image
+        return
+    from PIL import Image
+
+    with Image.open(image) as im:
+        im.load()
+        yield im
+
+
+@dataclass
+class Topic:
+    """A run of blocks that becomes one output file."""
+
+    title: str
+    path: list[str]  # breadcrumb of ancestor headings (excluding title)
+    blocks: list[Block]
+
+    @property
+    def tokens(self) -> int:
+        return sum(b.tokens for b in self.blocks)
+
+    @property
+    def pages(self) -> tuple[int, int] | None:
+        ps = [b.page for b in self.blocks if b.page]
+        return (min(ps), max(ps)) if ps else None
+
+    @property
+    def plain(self) -> str:
+        return "\n".join(b.plain for b in self.blocks)

@@ -1,0 +1,8 @@
+.venv/
+.venv-paddle/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+out/
+config.yaml
+.env
