@@ -4,8 +4,9 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -39,8 +40,24 @@ def test_only_the_package_is_in_the_wheel(package):
     info = next(package.glob("*.dist-info"))
     assert {p.name for p in package.iterdir()} == {"doc2topics", info.name}  # no tests, no benchmarks
     assert "doc2topics = doc2topics.cli:app" in (info / "entry_points.txt").read_text()
-    source = {p.relative_to(ROOT / "src") for p in (ROOT / "src").rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    source = {p.relative_to(ROOT / "src") for p in (ROOT / "src").rglob("*") if p.is_file()}
+    source = {p for p in source if "__pycache__" not in p.parts and p.name != ".DS_Store"}  # macOS adds the latter
     assert {p.relative_to(package) for p in (package / "doc2topics").rglob("*") if p.is_file()} == source
+
+
+def test_only_the_converter_is_in_the_source_archive(tmp_path):
+    """Study Feed and its plans are in the same folder, and none of that may get into it."""
+    pytest.importorskip("hatchling", reason='needs hatchling: pip install -e ".[dev]"')
+    from hatchling.builders.sdist import SdistBuilder
+
+    (archive,) = SdistBuilder(str(ROOT)).build(directory=str(tmp_path), versions=["standard"])
+    with tarfile.open(archive) as tar:
+        files = {PurePosixPath(*PurePosixPath(name).parts[1:]) for name in tar.getnames()}
+    assert {file.parts[0] for file in files} == {
+        ".gitignore", "PKG-INFO", "README.md", "RELEASING.md", "benchmarks", "config.example.yaml",
+        "config.local.example.yaml", "constraints-macos-intel.txt", "pyproject.toml", "src", "tests",
+    }  # fmt: skip
+    assert {PurePosixPath("src/doc2topics/cli.py"), PurePosixPath("tests/test_api.py")} <= files
 
 
 def test_the_command_line_works_without_the_source_folder(package, tmp_path):

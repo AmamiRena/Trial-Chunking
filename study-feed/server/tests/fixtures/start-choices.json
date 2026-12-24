@@ -1,0 +1,131 @@
+{
+  "format": "start-choices-3",
+  "start_screen": {
+    "exam": ["soa-p", "soa-fm", "soa-inv-101", "cpa", "cfa", "own"],
+    "book": "upload a file",
+    "topic": "write one sentence"
+  },
+  "uploads": [".pdf", ".html", ".htm", ".epub"],
+  "library": {
+    "doc-1": {"file": "liability-matching.pdf", "holds": "reading"},
+    "doc-2": {"file": "probability-questions.pdf", "holds": "questions"},
+    "doc-3": {"file": "probability-solutions.pdf", "holds": "solutions"},
+    "doc-4": {"file": "interest-notes.html", "holds": "reading"},
+    "doc-5": {"file": "short-story.epub", "holds": "reading"}
+  },
+  "own_profiles": [
+    {
+      "id": "own-1",
+      "choice": "own",
+      "name": "Made-up Warehouse Exam",
+      "kinds": ["choices"],
+      "questions": 40,
+      "choices": 4,
+      "minutes": 60,
+      "topics": [
+        {"name": "Storage", "weight": [40, 60]},
+        {"name": "Safety", "weight": [40, 60]}
+      ],
+      "sittings": [
+        {"first": "2027-06-05", "last": "2027-06-05", "register_until": "2027-05-01"}
+      ]
+    }
+  ],
+  "goals": [
+    {
+      "id": "g1",
+      "kind": "exam",
+      "choice": "soa-inv-101",
+      "profile": "soa-inv-101-2027-03",
+      "day": {"from": "calendar", "first": "2027-03-19"},
+      "materials": ["doc-1"],
+      "basis": "materials",
+      "first_task": "Critique one statement using two cited passages."
+    },
+    {
+      "id": "g2",
+      "kind": "exam",
+      "choice": "soa-p",
+      "profile": "soa-p-2027-03",
+      "day": {"from": "calendar", "first": "2027-03-01"},
+      "materials": ["doc-2", "doc-3"],
+      "basis": "materials",
+      "first_task": "Answer question 1, then open the printed solution."
+    },
+    {
+      "id": "g3",
+      "kind": "exam",
+      "choice": "soa-fm",
+      "profile": "soa-fm-2027-02",
+      "day": {"from": "own", "date": "2027-02-10"},
+      "materials": ["doc-4"],
+      "basis": "materials",
+      "first_task": "Turn a Macaulay duration into a modified duration."
+    },
+    {
+      "id": "g4",
+      "kind": "exam",
+      "choice": "cfa",
+      "profile": null,
+      "still_open": ["level", "curriculum year"],
+      "day": null,
+      "materials": [],
+      "basis": "materials",
+      "first_task": "Try one original Level I sample question."
+    },
+    {
+      "id": "g5",
+      "kind": "exam",
+      "choice": "cpa",
+      "profile": "cpa-us-2027",
+      "part": null,
+      "still_open": ["section"],
+      "day": null,
+      "materials": [],
+      "basis": "materials",
+      "first_task": "Compare the six sections."
+    },
+    {
+      "id": "g6",
+      "kind": "exam",
+      "choice": "own",
+      "profile": "own-1",
+      "day": {"from": "calendar", "first": "2027-06-05"},
+      "materials": [],
+      "basis": "materials",
+      "first_task": "Add the official outline."
+    },
+    {
+      "id": "g7",
+      "kind": "book",
+      "materials": ["doc-5"],
+      "basis": "materials",
+      "spoiler_through_chapter": 2,
+      "first_task": "Find a change of viewpoint. Save the passage and a note."
+    },
+    {
+      "id": "g8",
+      "kind": "book",
+      "materials": ["doc-4"],
+      "basis": "materials",
+      "first_task": "Read the first chapter in the order of the book."
+    },
+    {
+      "id": "g9",
+      "kind": "topic",
+      "target": "Explain duration to a colleague in three minutes.",
+      "day": {"from": "own", "date": "2027-01-29"},
+      "materials": ["doc-1", "doc-4"],
+      "basis": "materials",
+      "first_task": "Pick the two passages that fit best."
+    },
+    {
+      "id": "g10",
+      "kind": "topic",
+      "target": "Give a clear three-minute talk.",
+      "materials": [],
+      "basis": "materials",
+      "first_task": "Give a short talk now and write down its main point."
+    }
+  ]
+}

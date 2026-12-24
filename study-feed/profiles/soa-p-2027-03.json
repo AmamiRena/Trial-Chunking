@@ -1,0 +1,32 @@
+{
+  "format": "exam-profile-1",
+  "id": "soa-p-2027-03",
+  "choice": "soa-p",
+  "name": "SOA Exam P, Probability",
+  "edition": "March 2027",
+  "source": "https://www.soa.org/globalassets/assets/files/edu/2027/spring/syllabi/2027-03-exam-p-syllabus.pdf",
+  "checked_on": "2026-12-23",
+  "calendar": "https://www.soa.org/education/exam-schedule",
+  "sittings": [
+    {"first": "2027-01-14", "last": "2027-01-25", "register_until": null, "closed": true},
+    {"first": "2027-03-01", "last": "2027-03-12", "register_until": "2027-02-02"},
+    {"first": "2027-05-07", "last": "2027-05-18", "register_until": "2027-04-06"},
+    {"first": "2027-07-01", "last": "2027-07-12", "register_until": "2027-06-01"},
+    {"first": "2027-09-16", "last": "2027-09-27", "register_until": "2027-08-17"},
+    {"first": "2027-11-03", "last": "2027-11-14", "register_until": "2027-10-05"}
+  ],
+  "kinds": ["choices"],
+  "questions": 30,
+  "choices": 5,
+  "minutes": 180,
+  "topics": [
+    {"name": "General Probability", "weight": [23, 30]},
+    {"name": "Univariate Random Variables", "weight": [44, 50]},
+    {"name": "Multivariate Random Variables", "weight": [23, 30]}
+  ],
+  "question_files": {
+    "questions": "https://www.soa.org/globalassets/assets/files/edu/2026/spring/questions-solutions/2026-05-exam-p-sample-questions.pdf",
+    "solutions": "https://www.soa.org/globalassets/assets/files/edu/2026/spring/questions-solutions/2026-05-exam-p-sample-solutions.pdf"
+  },
+  "to_confirm": []
+}

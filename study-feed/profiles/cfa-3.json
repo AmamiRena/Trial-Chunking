@@ -1,0 +1,24 @@
+{
+  "format": "exam-profile-1",
+  "id": "cfa-3",
+  "choice": "cfa",
+  "level": 3,
+  "name": "CFA Level III",
+  "edition": "as shown on 23 December 2026",
+  "source": "https://www.cfainstitute.org/programs/cfa-program/candidate-resources/level-iii-exam",
+  "checked_on": "2026-12-23",
+  "calendar": "https://www.cfainstitute.org/programs/cfa-program/dates-fees",
+  "sittings": [
+    {"first": "2027-02-18", "last": "2027-02-21", "register_until": "2026-11-05"},
+    {"first": "2027-08-11", "last": "2027-08-14", "register_until": "2027-04-29"}
+  ],
+  "kinds": ["case", "written"],
+  "cases": 11,
+  "written_sets": 11,
+  "questions": null,
+  "choices": null,
+  "minutes": 264,
+  "pathways": ["Portfolio Management", "Private Markets", "Private Wealth"],
+  "topics": [],
+  "to_confirm": ["choices", "topics"]
+}

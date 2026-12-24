@@ -1,0 +1,377 @@
+:root {
+  color-scheme: light dark;
+  font: 1.0625rem/1.5 system-ui, sans-serif;
+  --page: light-dark(#fbfaf7, #191a1c);
+  --card: light-dark(#fff, #232427);
+  --ink: light-dark(#1f2328, #e8e6e1);
+  --quiet: light-dark(#5c6470, #a5abb5);
+  --line: light-dark(#d5d2ca, #42454b);
+  --main: light-dark(#1d5c8f, #8cc4f0);
+  --on-main: light-dark(#fff, #10202c);
+  --ask: light-dark(#f3eedd, #33301f);
+  --bad: light-dark(#a3271b, #ff9d90);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+}
+
+main {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 2rem 1rem 4rem;
+}
+
+h1 {
+  font-size: 1.75rem;
+  line-height: 1.25;
+  margin: 0.5rem 0 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  font-size: 1.125rem;
+  margin: 0 0 0.75rem;
+}
+
+h3 {
+  font-size: 1rem;
+  margin: 1rem 0 0.5rem;
+}
+
+p {
+  margin: 0 0 0.75rem;
+}
+
+section,
+main > details {
+  margin-bottom: 2.25rem;
+}
+
+footer {
+  border-top: 1px solid var(--line);
+  padding-top: 1.25rem;
+}
+
+a {
+  color: var(--main);
+}
+
+.quiet {
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+/* buttons and fields */
+
+button,
+.button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 0.4rem 0.8rem;
+}
+
+button,
+.button {
+  display: inline-block;
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled),
+.button:hover {
+  border-color: var(--main);
+}
+
+button:disabled,
+.button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button small {
+  display: block;
+  color: var(--quiet);
+}
+
+button[aria-pressed="true"],
+button.main {
+  background: var(--main);
+  border-color: var(--main);
+  color: var(--on-main);
+}
+
+button[aria-pressed="true"] small {
+  color: inherit;
+}
+
+button.danger {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+button.small {
+  padding: 0.1rem 0.5rem;
+  font-size: 0.9375rem;
+}
+
+:focus-visible,
+.button:focus-within {
+  outline: 3px solid var(--main);
+  outline-offset: 2px;
+}
+
+h1:focus-visible {
+  outline: none; /* gets the focus only to tell a screen reader where it is */
+}
+
+.button input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.line + .quiet {
+  margin-top: 0.6rem;
+}
+
+.line > input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.tick {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.facts > label,
+.columns label {
+  display: block;
+  margin-bottom: 0.75rem;
+}
+
+.facts label:not(.tick) input,
+.facts select {
+  display: block;
+  width: 100%;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0 1rem;
+  align-items: end;
+}
+
+fieldset {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+}
+
+.topic {
+  display: grid;
+  grid-template-columns: 1fr 5rem 5rem auto;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+
+.topic input {
+  min-width: 0;
+}
+
+.wrong {
+  grid-column: 1 / -1;
+  color: var(--bad);
+  font-size: 0.9375rem;
+}
+
+/* messages */
+
+.ask,
+.problem {
+  background: var(--ask);
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.ask > :last-child {
+  margin-bottom: 0;
+}
+
+.problem {
+  color: var(--bad);
+}
+
+/* also seen from the end of a long page */
+.notice {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+/* lists and tables */
+
+.goals,
+.rows,
+.sittings {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.goals li,
+.rows li,
+.sittings li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.goals:empty,
+.rows:empty {
+  display: none;
+}
+
+.goals a {
+  font-weight: 600;
+}
+
+.rows .facts {
+  flex: 1;
+}
+
+.rows .tick {
+  flex: 1 1 18rem;
+  margin: 0;
+}
+
+.tools {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.sittings li {
+  justify-content: flex-start;
+  align-items: center;
+  border: 0;
+  padding: 0.25rem 0;
+}
+
+.closed {
+  color: var(--bad);
+  font-size: 0.9375rem;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin-bottom: 0.75rem;
+}
+
+th,
+td {
+  text-align: left;
+  font-weight: 400;
+  padding: 0.4rem 0.75rem 0.4rem 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+thead th {
+  color: var(--quiet);
+}
+
+.number {
+  text-align: right;
+  white-space: nowrap;
+  padding-right: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+dl {
+  margin: 0 0 0.75rem;
+}
+
+dl > div {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) 2fr;
+  gap: 1rem;
+  padding: 0.25rem 0;
+}
+
+dt {
+  color: var(--quiet);
+}
+
+dd {
+  margin: 0;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+}
+
+summary {
+  cursor: pointer;
+  padding: 0.25rem 0;
+}
+
+.tag {
+  margin-left: 0.5rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  color: var(--quiet);
+  font-size: 0.875rem;
+}
+
+pre {
+  white-space: pre-wrap;
+  font: inherit;
+}

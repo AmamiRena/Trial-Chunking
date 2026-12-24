@@ -1,0 +1,34 @@
+{
+  "format": "exam-profile-1",
+  "id": "cpa-us-2027",
+  "choice": "cpa",
+  "variant": "us",
+  "name": "Uniform CPA Examination (United States)",
+  "edition": "blueprint effective 1 January 2027",
+  "source": "https://www.aicpa-cima.com/resources/article/learn-what-is-tested-on-the-cpa-exam",
+  "checked_on": "2026-12-23",
+  "calendar": "https://www.aicpa-cima.com/resources/article/find-out-when-youll-get-your-cpa-exam-score",
+  "sittings": [
+    {"first": "2027-01-01", "last": "2027-06-30", "register_until": null, "parts": ["AUD", "FAR", "REG"]},
+    {"first": "2027-07-12", "last": "2027-09-30", "register_until": null, "parts": ["AUD", "FAR", "REG"]},
+    {"first": "2027-10-01", "last": "2027-12-15", "register_until": null, "parts": ["AUD", "FAR", "REG"]},
+    {"first": "2027-01-01", "last": "2027-01-31", "register_until": null, "parts": ["BAR", "ISC", "TCP"]},
+    {"first": "2027-04-01", "last": "2027-04-30", "register_until": null, "parts": ["BAR", "ISC", "TCP"]},
+    {"first": "2027-07-12", "last": "2027-08-12", "register_until": null, "parts": ["BAR", "ISC", "TCP"]},
+    {"first": "2027-10-01", "last": "2027-10-31", "register_until": null, "parts": ["BAR", "ISC", "TCP"]}
+  ],
+  "kinds": ["choices", "simulation"],
+  "questions": null,
+  "choices": null,
+  "minutes": 240,
+  "parts": [
+    {"name": "AUD", "group": "core", "multiple_choice": 78, "simulations": 7},
+    {"name": "FAR", "group": "core", "multiple_choice": 50, "simulations": 7},
+    {"name": "REG", "group": "core", "multiple_choice": 72, "simulations": 8},
+    {"name": "BAR", "group": "choose one", "multiple_choice": 50, "simulations": 7},
+    {"name": "ISC", "group": "choose one", "multiple_choice": 82, "simulations": 6},
+    {"name": "TCP", "group": "choose one", "multiple_choice": 68, "simulations": 7}
+  ],
+  "topics": [],
+  "to_confirm": ["choices", "topics", "registration deadline", "score split between multiple choice and simulations"]
+}

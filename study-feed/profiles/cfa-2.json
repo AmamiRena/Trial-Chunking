@@ -1,0 +1,23 @@
+{
+  "format": "exam-profile-1",
+  "id": "cfa-2",
+  "choice": "cfa",
+  "level": 2,
+  "name": "CFA Level II",
+  "edition": "as shown on 23 December 2026",
+  "source": "https://www.cfainstitute.org/programs/cfa-program/candidate-resources/level-ii-exam",
+  "checked_on": "2026-12-23",
+  "calendar": "https://www.cfainstitute.org/programs/cfa-program/dates-fees",
+  "sittings": [
+    {"first": "2027-05-18", "last": "2027-05-22", "register_until": "2027-02-10"},
+    {"first": "2027-08-23", "last": "2027-08-27", "register_until": "2027-04-29"},
+    {"first": "2027-11-20", "last": "2027-11-24", "register_until": "2027-08-03"}
+  ],
+  "kinds": ["case"],
+  "cases": 22,
+  "questions": 88,
+  "choices": null,
+  "minutes": 264,
+  "topics": [],
+  "to_confirm": ["choices", "topics"]
+}

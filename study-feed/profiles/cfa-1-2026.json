@@ -1,0 +1,27 @@
+{
+  "format": "exam-profile-1",
+  "id": "cfa-1-2026",
+  "choice": "cfa",
+  "level": 1,
+  "name": "CFA Level I",
+  "edition": "2026",
+  "source": "https://www.cfainstitute.org/programs/cfa-program/candidate-resources/level-i-exam",
+  "checked_on": "2026-12-23",
+  "kinds": ["choices"],
+  "questions": 180,
+  "choices": 3,
+  "minutes": 270,
+  "topics": [
+    {"key": "ethics", "name": "Ethical and Professional Standards", "weight": [15, 20]},
+    {"key": "quant", "name": "Quantitative Methods", "weight": [6, 9]},
+    {"key": "economics", "name": "Economics", "weight": [6, 9]},
+    {"key": "statements", "name": "Financial Statement Analysis", "weight": [11, 14]},
+    {"key": "corporate", "name": "Corporate Issuers", "weight": [6, 9]},
+    {"key": "equity", "name": "Equity Investments", "weight": [11, 14]},
+    {"key": "fixed-income", "name": "Fixed Income", "weight": [11, 14]},
+    {"key": "derivatives", "name": "Derivatives", "weight": [5, 8]},
+    {"key": "alternatives", "name": "Alternative Investments", "weight": [7, 10]},
+    {"key": "portfolio", "name": "Portfolio Management", "weight": [8, 12]}
+  ],
+  "to_confirm": []
+}

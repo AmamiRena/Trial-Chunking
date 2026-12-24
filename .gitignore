@@ -6,3 +6,10 @@ __pycache__/
 out/
 config.yaml
 .env
+# Study Feed: your data, and what study-feed/setup.sh makes
+study-data/
+.venv-converter/
+node_modules/
+/study-feed/web/dist/
+/study-feed/web/test-results/
+/study-feed/web/test-data/
